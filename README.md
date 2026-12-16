@@ -38,7 +38,79 @@ docs/           requirements, ADRs, diagrams and the engineering notebook
 - [Diagrams](docs/diagrams/README.md) — system context, containers, lifecycles
 - [The stack, explained](docs/tech/the-stack.md)
 
-## Running locally
+## Running locally (Phase 1)
 
-Phase 1 is building the local environment. Run instructions will be added here as the Compose
-file, migrations and services land.
+You need Go 1.27+ and Docker with Compose.
+
+1. Start PostgreSQL (the only container in Phase 1; brokers and cache arrive in later phases):
+
+   ```sh
+   docker compose -f deploy/compose.yaml up -d --wait
+   ```
+
+   The container listens on host port **54320**, not 5432: the laptop also runs a native
+   PostgreSQL service on 5432. Inside the Compose network the port is still 5432.
+
+2. Point the Core service at that database. Copy `.env.example` for the list of variables. The
+   service reads the process environment only — it does not load `.env` by itself.
+
+   PowerShell:
+
+   ```powershell
+   $env:ORBIT_DATABASE_URL = 'postgres://orbit:orbit@localhost:54320/orbit?sslmode=disable'
+   go run ./cmd/core
+   ```
+
+   Bash:
+
+   ```sh
+   ORBIT_DATABASE_URL='postgres://orbit:orbit@localhost:54320/orbit?sslmode=disable' \
+     go run ./cmd/core
+   ```
+
+   On boot the Core service connects to PostgreSQL, applies any pending SQL migrations from
+   `migrations/` (each in its own transaction, guarded by an advisory lock, checksum-verified),
+   then listens on `:8080`.
+
+3. Verify:
+
+   ```sh
+   curl http://localhost:8080/healthz              # {"status":"ok"}          — process alive
+   curl http://localhost:8080/readyz               # checks PostgreSQL         — ready to serve
+   curl http://localhost:8080/                    # service name + build info
+   ```
+
+`/healthz` never touches the database (a dead database should not make a live process look dead).
+`/readyz` pings PostgreSQL and answers 503 when it cannot be reached.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ORBIT_DATABASE_URL` | *(required)* | PostgreSQL connection string |
+| `ORBIT_ENV` | `development` | `development` logs human-readable text; anything else logs JSON |
+| `ORBIT_HTTP_ADDR` | `:8080` | HTTP listen address |
+| `ORBIT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `ORBIT_RUN_MIGRATIONS` | `true` | Apply pending migrations at startup |
+| `ORBIT_SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on SIGTERM/Ctrl+C |
+| `ORBIT_DB_MAX_CONNS` | `10` | Connection pool cap (Aiven free Postgres allows 20 in total) |
+
+## Tests
+
+```sh
+go test ./...                                        # unit tests only
+```
+
+PostgreSQL integration tests (migrations) run when `ORBIT_TEST_DATABASE_URL` points at a
+**dedicated scratch database**; the tests drop and recreate the `core` schema and the
+`public.schema_migrations` table there:
+
+```sh
+docker compose -f deploy/compose.yaml exec postgres createdb -U orbit orbit_test
+# PowerShell:
+$env:ORBIT_TEST_DATABASE_URL = 'postgres://orbit:orbit@localhost:54320/orbit_test?sslmode=disable'
+go test -count=1 -race ./...
+```
+
+CI (`.github/workflows/ci.yml`) runs formatting, `go vet`, all tests (with a PostgreSQL service
+container) and a build on every push to `main` and every pull request.

@@ -1,0 +1,33 @@
+# ORBIT canonical local stack — Phase 1: PostgreSQL only.
+#
+# Per ADR-0002 / D-34, brokers and caches (RabbitMQ, Redis, Redpanda) arrive in
+# later phases; the Go services run on the host with `go run`.
+#
+#   docker compose -f deploy/compose.yaml up -d
+#   docker compose -f deploy/compose.yaml down        # keep data
+#   docker compose -f deploy/compose.yaml down -v     # wipe data
+name: orbit
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: orbit
+      POSTGRES_DB: orbit
+    ports:
+      # Host port 54320, not 5432: this laptop runs a native PostgreSQL 18
+      # service on 5432 (and other local projects hold 5433), so localhost:5432
+      # would reach the wrong server. Inside the Compose network it is 5432.
+      - "54320:5432"
+    volumes:
+      - orbit-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  orbit-pgdata:

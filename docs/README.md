@@ -97,8 +97,15 @@ ADR-0002 (messaging, cache and phase order). **Phase 0 is closed.**
 from one codebase — canonical five-container Compose locally, public demo on one Render free
 container + Aiven free Postgres/Valkey/Kafka + Vercel Hobby, with a Phase 1 deployment spike as
 the pass/fail gate.
-**Phase 1 — environment and foundations.** Next. Starts with `git init`, the Go module layout and
-the deployment spike; no brokers, cache, NGINX or Redpanda in Phase 1 (D-34).
+**Phase 1 — environment and foundations.** In progress (started 2026-12-16). Done so far:
+`orbit-backend` repository initialized and pushed to GitHub; Go module at the repo root; Compose
+with PostgreSQL only (host port 54320 — native PostgreSQL 18 owns 5432 on this laptop);
+environment config; structured logging; PostgreSQL pool with bounded connections; embedded SQL
+migration runner (advisory lock, per-migration transaction, checksum guard) with
+`0001_init.sql` creating the `core` schema; Core HTTP skeleton with `/healthz`, `/readyz`, JSON
+errors, request IDs, access logs, panic recovery and graceful shutdown; unit + PostgreSQL
+integration tests; GitHub Actions CI. Next: the deployment spike (ADR-0003 gate). Phase 1
+creates no brokers, cache, NGINX or Redpanda (D-34).
 
 No open design questions (the explain-back gaps are recorded above as deferred, not passed).
 Phase 0 is closed; Phase 1 can begin.
