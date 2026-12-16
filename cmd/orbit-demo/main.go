@@ -45,6 +45,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if v := strings.TrimSpace(os.Getenv("RENDER_GIT_COMMIT")); v != "" && (commit == "" || commit == "none" || commit == "unknown") {
+		commit = v
+	}
 
 	logger := logging.New(os.Stdout, cfg.Environment, parseLevel(cfg.LogLevel)).With("service", "orbit-demo")
 	logger.Info("starting",

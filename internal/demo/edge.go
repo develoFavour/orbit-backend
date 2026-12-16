@@ -23,11 +23,12 @@ type BuildInfo struct {
 // operational endpoints, the SSE telemetry stub and the burst trigger, and
 // proxies readiness checks to the four loopback services.
 type Edge struct {
-	cfg    Config
-	logger *slog.Logger
-	hub    *Hub
-	build  BuildInfo
-	beats  *HeartbeatRecorder
+	cfg     Config
+	logger  *slog.Logger
+	hub     *Hub
+	build   BuildInfo
+	beats   *HeartbeatRecorder
+	started time.Time
 
 	client *http.Client
 }
@@ -41,12 +42,13 @@ func NewEdge(cfg Config, logger *slog.Logger, hub *Hub, build BuildInfo, beats *
 		build.Commit = "none"
 	}
 	return &Edge{
-		cfg:    cfg,
-		logger: logger,
-		hub:    hub,
-		build:  build,
-		beats:  beats,
-		client: &http.Client{Timeout: 2 * time.Second},
+		cfg:     cfg,
+		logger:  logger,
+		hub:     hub,
+		build:   build,
+		beats:   beats,
+		started: time.Now(),
+		client:  &http.Client{Timeout: 2 * time.Second},
 	}
 }
 
@@ -59,6 +61,8 @@ func (e *Edge) Handler() http.Handler {
 	mux.HandleFunc("/readyz", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("GET /{$}", e.handleRoot)
 	mux.HandleFunc("GET /demo/info", e.handleInfo)
+	mux.HandleFunc("GET /demo/stats", e.handleStats)
+	mux.HandleFunc("/demo/stats", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("GET /demo/events", e.handleEvents)
 	mux.HandleFunc("POST /demo/burst", e.handleBurst)
 	mux.HandleFunc("/", e.handleNotFound)
@@ -142,7 +146,7 @@ func (e *Edge) handleRoot(w http.ResponseWriter, _ *http.Request) {
 		"version":   e.build.Version,
 		"commit":    e.build.Commit,
 		"note":      "Phase 1 deployment-spike skeleton: five ORBIT services in one container",
-		"endpoints": "/healthz, /readyz, /demo/info, /demo/events (SSE), POST /demo/burst",
+		"endpoints": "/healthz, /readyz, /demo/info, /demo/stats, /demo/events (SSE), POST /demo/burst",
 	})
 }
 

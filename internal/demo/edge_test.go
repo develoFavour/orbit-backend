@@ -237,6 +237,33 @@ func TestEdgeInfoAndErrors(t *testing.T) {
 	}
 }
 
+func TestEdgeStats(t *testing.T) {
+	edge := testEdge(t, nil, Config{})
+	h := edge.Handler()
+
+	rec := doEdge(t, h, http.MethodGet, "/demo/stats")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/demo/stats status = %d", rec.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	for _, key := range []string{"rss_bytes", "cpu_seconds", "goroutines", "heap_alloc_bytes", "heap_sys_bytes", "uptime_seconds"} {
+		if _, ok := body[key]; !ok {
+			t.Errorf("/demo/stats missing %q", key)
+		}
+	}
+	if g, _ := body["goroutines"].(float64); g < 1 {
+		t.Errorf("goroutines = %v, want >= 1", body["goroutines"])
+	}
+
+	wrongMethod := doEdge(t, h, http.MethodPost, "/demo/stats")
+	if wrongMethod.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /demo/stats status = %d, want 405", wrongMethod.Code)
+	}
+}
+
 func TestValkeyHeartbeatRejectsMalformedURL(t *testing.T) {
 	rec := NewHeartbeatRecorder("valkey", "kafka")
 	if _, err := StartValkeyHeartbeat(context.Background(), "not-a-redis-url", time.Minute, quietLogger(), rec); err == nil {

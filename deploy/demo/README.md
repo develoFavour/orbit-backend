@@ -48,6 +48,8 @@ Connection budget in the spike: migrator 1 (closed after boot) + Core 6 = 7 of A
   `heartbeat` events every 15 s.
 - `POST /demo/burst` — starts one burst (409 if a burst is already running).
 - `GET /demo/info` — build, secret-free config, hub counters, heartbeat status.
+- `GET /demo/stats` — process memory (RSS), CPU time, goroutines, Go heap and uptime; used to
+  measure the free tier because Render's dashboard hides application metrics on Free instances.
 
 ## Boot order
 

@@ -86,6 +86,7 @@ BASE=https://<service>.onrender.com
 curl -s $BASE/healthz
 curl -s $BASE/readyz
 curl -s $BASE/demo/info
+curl -s $BASE/demo/stats
 
 # SSE held open for 15 minutes (criterion 2)
 curl -sN --max-time 900 $BASE/demo/events | tee sse-15min.log
