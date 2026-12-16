@@ -95,6 +95,24 @@ You need Go 1.27+ and Docker with Compose.
 | `ORBIT_SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on SIGTERM/Ctrl+C |
 | `ORBIT_DB_MAX_CONNS` | `10` | Connection pool cap (Aiven free Postgres allows 20 in total) |
 
+## Public demo image (Tier 2, deployment spike)
+
+`cmd/orbit-demo` is the single-process composition for the Render free container (ADR-0003): the
+API edge listens on `$PORT` and the other four services listen on loopback. In Phase 1 it is the
+deployment-spike skeleton — Core is real, the other three are health-only stand-ins, plus an SSE
+telemetry stub and a single-flight burst trigger. See [`deploy/demo/README.md`](deploy/demo/README.md)
+for the Render settings and environment variables.
+
+```sh
+docker build -f deploy/demo/Dockerfile -t orbit-demo .
+docker run --rm -p 18080:10000 \
+  -e ORBIT_DATABASE_URL='postgres://orbit:orbit@host.docker.internal:54320/orbit?sslmode=disable' \
+  orbit-demo
+# then: curl http://localhost:18080/healthz
+#       curl -N http://localhost:18080/demo/events
+#       curl -X POST http://localhost:18080/demo/burst
+```
+
 ## Tests
 
 ```sh

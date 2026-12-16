@@ -1,4 +1,4 @@
-.PHONY: help tidy fmt vet test test-integration build run compose-up compose-down compose-reset psql
+.PHONY: help tidy fmt vet test test-integration build run demo demo-image compose-up compose-down compose-reset psql
 
 help:
 	@echo "make tidy              download deps and tidy go.mod/go.sum"
@@ -8,6 +8,8 @@ help:
 	@echo "make test-integration  all tests incl. PostgreSQL tests (needs ORBIT_TEST_DATABASE_URL)"
 	@echo "make build             build bin/orbit-core"
 	@echo "make run               run Core locally (reads env; see .env.example)"
+	@echo "make demo              run the demo composition locally (cmd/orbit-demo)"
+	@echo "make demo-image        build the demo container image orbit-demo"
 	@echo "make compose-up        start local PostgreSQL"
 	@echo "make compose-down      stop local PostgreSQL (keeps data)"
 	@echo "make compose-reset     stop local PostgreSQL and delete its data"
@@ -33,6 +35,12 @@ build:
 
 run:
 	go run ./cmd/core
+
+demo:
+	go run ./cmd/orbit-demo
+
+demo-image:
+	docker build -f deploy/demo/Dockerfile -t orbit-demo .
 
 compose-up:
 	docker compose -f deploy/compose.yaml up -d --wait

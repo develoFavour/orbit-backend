@@ -104,8 +104,12 @@ environment config; structured logging; PostgreSQL pool with bounded connections
 migration runner (advisory lock, per-migration transaction, checksum guard) with
 `0001_init.sql` creating the `core` schema; Core HTTP skeleton with `/healthz`, `/readyz`, JSON
 errors, request IDs, access logs, panic recovery and graceful shutdown; unit + PostgreSQL
-integration tests; GitHub Actions CI. Next: the deployment spike (ADR-0003 gate). Phase 1
-creates no brokers, cache, NGINX or Redpanda (D-34).
+integration tests; GitHub Actions CI. Demo packaging for the deployment spike is also written:
+`cmd/orbit-demo` runs the five services in one process (edge public on `$PORT`, Core with its
+pool, ingest/projector/worker stand-ins, boot migration before listeners, bounded 1 evt/s SSE stub
+with a 100 evt/s 30 s burst trigger, optional Aiven Valkey/Kafka heartbeats) plus
+`deploy/demo/Dockerfile` (multi-stage, distroless nonroot). Next: deploy and measure the
+deployment spike (ADR-0003 gate). Phase 1 creates no brokers, cache, NGINX or Redpanda (D-34).
 
 No open design questions (the explain-back gaps are recorded above as deferred, not passed).
 Phase 0 is closed; Phase 1 can begin.
