@@ -3,6 +3,7 @@ package demo
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -137,7 +138,15 @@ func StartKafkaHeartbeat(ctx context.Context, cfg Config, logger *slog.Logger, r
 		kgo.AllowAutoTopicCreation(),
 	}
 	if cfg.KafkaTLS {
-		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if len(cfg.KafkaCACertPEM) > 0 {
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(cfg.KafkaCACertPEM) {
+				return nil, fmt.Errorf("ORBIT_KAFKA_CA_CERT_BASE64 contains no usable certificates")
+			}
+			tlsCfg.RootCAs = pool
+		}
+		opts = append(opts, kgo.DialTLSConfig(tlsCfg))
 	}
 	if cfg.KafkaSASLUser != "" {
 		auth := scram.Auth{User: cfg.KafkaSASLUser, Pass: cfg.KafkaSASLPassword}

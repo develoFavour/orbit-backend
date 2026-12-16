@@ -25,6 +25,7 @@ the real Core skeleton, the other three are health-only stand-ins, and the edge 
 | `ORBIT_KAFKA_SASL_USER` | no | — | Kafka SASL user |
 | `ORBIT_KAFKA_SASL_PASSWORD` | no | — | Kafka SASL password |
 | `ORBIT_KAFKA_SASL_MECHANISM` | no | `scram-sha-256` | `scram-sha-256` or `scram-sha-512` |
+| `ORBIT_KAFKA_CA_CERT_BASE64` | no | — | Base64 of Aiven's project CA certificate PEM; Aiven Kafka uses a private CA, not public roots |
 | `ORBIT_KAFKA_TOPIC` | no | `orbit.heartbeat` | Topic the heartbeat is produced to |
 | `ORBIT_DB_MAX_CONNS` | no | `6` | Core pool cap; the migrator uses 1 more connection |
 | `ORBIT_DEMO_SIM_RATE` | no | `1` | Baseline telemetry events/s |

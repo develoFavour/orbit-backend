@@ -10,6 +10,7 @@
 package demo
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"strconv"
@@ -56,6 +57,7 @@ type Config struct {
 	KafkaSASLUser      string
 	KafkaSASLPassword  string
 	KafkaSASLMechanism string
+	KafkaCACertPEM     []byte
 	KafkaTopic         string
 	HeartbeatInterval  time.Duration
 	SSEHeartbeat       time.Duration
@@ -143,6 +145,13 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("ORBIT_KAFKA_SASL_MECHANISM must be scram-sha-256 or scram-sha-512, got %q", cfg.KafkaSASLMechanism)
 	}
+	if raw := get("ORBIT_KAFKA_CA_CERT_BASE64", ""); raw != "" {
+		decoded, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil || !strings.Contains(string(decoded), "BEGIN CERTIFICATE") {
+			return Config{}, fmt.Errorf("ORBIT_KAFKA_CA_CERT_BASE64 must be a base64-encoded PEM certificate")
+		}
+		cfg.KafkaCACertPEM = decoded
+	}
 	cfg.KafkaTopic = get("ORBIT_KAFKA_TOPIC", defaultKafkaTopic)
 
 	var err error
@@ -209,6 +218,7 @@ func (c Config) SafeSummary() map[string]any {
 		"db_max_conns":          c.DBMaxConns,
 		"valkey_configured":     c.ValkeyURL != "",
 		"kafka_brokers":         len(c.KafkaBrokers),
+		"kafka_custom_ca":       len(c.KafkaCACertPEM) > 0,
 		"kafka_topic":           c.KafkaTopic,
 		"heartbeat_interval":    c.HeartbeatInterval.String(),
 		"sse_heartbeat":         c.SSEHeartbeat.String(),

@@ -1,6 +1,7 @@
 package demo
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -95,6 +96,7 @@ func TestLoadConfigOverrides(t *testing.T) {
 		"ORBIT_KAFKA_SASL_USER":         "orbit",
 		"ORBIT_KAFKA_SASL_PASSWORD":     "s3cret",
 		"ORBIT_KAFKA_SASL_MECHANISM":    "SCRAM-SHA-512",
+		"ORBIT_KAFKA_CA_CERT_BASE64":    base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")),
 		"ORBIT_KAFKA_TOPIC":             "orbit.heartbeat",
 		"ORBIT_DEMO_HEARTBEAT_INTERVAL": "45s",
 		"ORBIT_DEMO_SSE_HEARTBEAT":      "5s",
@@ -109,6 +111,9 @@ func TestLoadConfigOverrides(t *testing.T) {
 
 	if cfg.DBMaxConns != 4 || cfg.KafkaTLS != false || cfg.KafkaSASLMechanism != "scram-sha-512" {
 		t.Errorf("unexpected config: %+v", cfg)
+	}
+	if !strings.Contains(string(cfg.KafkaCACertPEM), "BEGIN CERTIFICATE") {
+		t.Errorf("KafkaCACertPEM = %q", cfg.KafkaCACertPEM)
 	}
 	if len(cfg.KafkaBrokers) != 2 || cfg.KafkaBrokers[1] != "b.example:5678" {
 		t.Errorf("KafkaBrokers = %v", cfg.KafkaBrokers)
@@ -143,6 +148,8 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"too many max conns", base(map[string]string{"ORBIT_DB_MAX_CONNS": "21"}), "ORBIT_DB_MAX_CONNS"},
 		{"bad tls bool", base(map[string]string{"ORBIT_KAFKA_TLS": "sometimes"}), "ORBIT_KAFKA_TLS"},
 		{"bad sasl mechanism", base(map[string]string{"ORBIT_KAFKA_SASL_MECHANISM": "plain"}), "ORBIT_KAFKA_SASL_MECHANISM"},
+		{"bad ca base64", base(map[string]string{"ORBIT_KAFKA_CA_CERT_BASE64": "not-base64!"}), "ORBIT_KAFKA_CA_CERT_BASE64"},
+		{"ca not pem", base(map[string]string{"ORBIT_KAFKA_CA_CERT_BASE64": base64.StdEncoding.EncodeToString([]byte("hello"))}), "ORBIT_KAFKA_CA_CERT_BASE64"},
 		{"zero sim rate", base(map[string]string{"ORBIT_DEMO_SIM_RATE": "0"}), "ORBIT_DEMO_SIM_RATE"},
 		{"huge burst rate", base(map[string]string{"ORBIT_DEMO_BURST_RATE": "5000"}), "ORBIT_DEMO_BURST_RATE"},
 		{"bad burst seconds", base(map[string]string{"ORBIT_DEMO_BURST_SECONDS": "soon"}), "ORBIT_DEMO_BURST_SECONDS"},

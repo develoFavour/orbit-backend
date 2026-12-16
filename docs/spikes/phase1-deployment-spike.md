@@ -64,6 +64,7 @@ five services in one process, `/healthz`, `/readyz`, an SSE telemetry stub and a
 | `ORBIT_KAFKA_TLS` | `true` |
 | `ORBIT_KAFKA_SASL_USER` | Aiven Kafka user |
 | `ORBIT_KAFKA_SASL_PASSWORD` | Aiven Kafka password |
+| `ORBIT_KAFKA_CA_CERT_BASE64` | Base64 of Aiven Kafka's project CA certificate PEM (Aiven uses a private CA) |
 | `ORBIT_KAFKA_TOPIC` | `orbit.heartbeat` |
 
 Leave telemetry rates at their defaults (1 evt/s baseline, 100 evt/s for a 30 s burst, one burst
