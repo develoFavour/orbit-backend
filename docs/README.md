@@ -1,0 +1,104 @@
+# ORBIT — Engineering Notebook
+
+**ORBIT** — a multi-tenant Logistics-as-a-Service platform for coordinating fleets, processing
+location streams, managing deliveries and resolving operational disruptions.
+
+Zero budget. The canonical stack runs locally; the public demo uses card-free free tiers (ADR-0003). Go for all services.
+
+This folder holds the *thinking*: requirements, decisions, diagrams, and the record of what was
+learned. The code comes after Phase 0, not before.
+
+---
+
+## How we work
+
+These rules came out of the design conversation and they are the contract, not decoration.
+
+| Rule | What it means in practice |
+|---|---|
+| **Guided, not generated** | The architecture is yours. I explain, question, and challenge. I do not hand you a finished design or a finished implementation. |
+| **Deep pace** | We understand *why* before *how*. If a trade-off can't be articulated, the work isn't done. |
+| **You draw the diagrams** | Every diagram is drawn by you in draw.io. I review screenshots and find the mistakes. *Exception agreed for Level 2: I drew the first draft — you own the corrections, the redraw, and the ADR.* |
+| **Exercises before code** | Each concept starts with a problem, then options, then a decision, then an attempt by you, then review. |
+| **Decisions get written down** | Every architectural decision becomes an ADR. If it isn't written, it didn't happen. |
+| **Break it deliberately** | A feature isn't understood until you've killed the service, dropped the connection, or replayed the message. |
+| **Plain words before codes** | No acronym, ID or piece of jargon is used before it is explained in one plain sentence. `FR-37` must arrive as "the obligation's status is replayed from its event log", not as a number to look up. |
+| **Explain-back gate** | A step is not finished when the diagram is drawn or the doc is written. It is finished when you can restate it in your own words, unaided. Understanding is the deliverable. |
+
+> **Gate log.** 2026-12-14 — Level 2 (containers) and the delivery lifecycle were accepted without an explain-back, at your instruction ("Proceed"). Recorded as an open gap: the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions have not been restated in your own words. The gap closes only by answering the drill. 2026-12-15 — decisions D-20 to D-31 are confirmed (D-30's cancellation-fee term is 0 days, due immediately) and the diagrams no longer say *proposal*. The explain-back was **deferred, not passed**: you asked to come back to it as long as it does not block building. It does not block code, but the gap stays open — it blocks the stated goal of defending the architecture unaided, so it must be closed before the portfolio write-up and interview practice. Still unrestated: why a fee is born `DUE`, the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions. 2026-12-16 — deployment target agreed in plain-language discussion and recorded as ADR-0003 (Render free single container for the public demo, Aiven free data services, Vercel Hobby for the frontend, canonical five-container Compose local, Phase 1 spike as the gate). Explain-back was **deferred, not passed** on the same condition: it closes only by restating unaided, before portfolio write-up and interview practice. Unrestated: why there are two tiers, why the demo runs all five services in one container, why Render's 5 GB egress caps public telemetry, and why Fly.io is not a card-free primary.
+
+### The loop for every concept
+
+1. **Understand the problem** — why does this problem exist at all?
+2. **Explore the solutions** — what are the options and their trade-offs?
+3. **Decide** — choose, and justify the choice.
+4. **Implement** — you write it.
+5. **Test** — normal behaviour and edge cases.
+6. **Break it** — inject the failure on purpose.
+7. **Review** — what actually happened, and was the design right?
+
+### Daily rhythm (6–7 hrs)
+
+| Activity | Time |
+|---|---|
+| Architecture and learning | 1.5 hrs |
+| Implementation | 3 hrs |
+| Testing and experimentation | 1 hr |
+| Documentation and review | 1 hr |
+
+Work in **weekly milestones**, with a review day. Do not rush a fixed timetable.
+
+---
+
+## Engineering rules
+
+1. No paid services. Everything runs locally.
+2. No blind copying. You must be able to explain every line you keep.
+3. No premature Kubernetes. Earn the complexity.
+4. No unnecessary services. Every service needs a reason to exist.
+5. Every important decision gets a justification.
+6. Tests are part of the deliverable, not an afterthought.
+7. ADRs for decisions; README for how to run and verify the system.
+
+---
+
+## Roadmap
+
+| # | Phase | Deliverable |
+|---|---|---|
+| 0 | System design and architecture | Design document + diagrams |
+| 1 | Environment and foundations | Go module layout, Docker Compose with **PostgreSQL only**, migrations, config, logging, Core skeleton with `/healthz` + tests; **deployment spike** on Render free + Aiven free (ADR-0003 gate) |
+| 2 | Core services | Tenants, fleet, deliveries, offers/grants, obligations, disputes, audit — synchronous REST through the Go API edge, Postgres ACID transactions, tests, docs |
+| 3 | Async work (RabbitMQ) | RabbitMQ + worker container, Core outbox + relay, **notifications** first; acks, retries, dead-letter queue |
+| 4 | Cache and reliability (Redis) | Redis for idempotency keys, rate-limit counters, Core read cache; timeouts, graceful shutdown, retry policy |
+| 5 | Telemetry and events (Redpanda/Kafka) | Redpanda telemetry firehose at 5k/s, telemetry ingest, position projector, Redis latest-position projection, SSE live streams, replay/ordering/backfill, PostGIS proximity, operational events via outbox |
+| 6 | Observability and performance | Prometheus, Grafana, OpenTelemetry, k6 load tests |
+| 7 | Scale and deployment | Multiple instances, load balancing, deployment hardening, Kubernetes question |
+
+The Next.js frontend (`orbit-fe`, D-32) comes after the backend. Redpanda is not wired in Phase 1;
+NGINX is a Phase 7 deployment/scale concern, not a core container. See ADR-0002.
+
+ORBIT is finished to a documented, demonstrable standard **before** FORGE. Projects share lessons;
+they do not run in parallel.
+
+---
+
+## Where we are
+
+**Phase 0, Step 1 — product discovery.** Done.
+**Phase 0, Step 2 — requirements.** Closed 2026-12-12, extended to 2026-12-16: 35 decisions, 19 use
+cases, 42 functional requirements, 13 NFRs, 14 business rules, 9 limitations accepted on purpose.
+**Phase 0, Step 3 — diagrams.** Level 1 system context, Level 2 containers, delivery + offer
+lifecycle and payment-obligation lifecycle are drawn, exported and written up in
+`docs/diagrams/README.md`.
+**Phase 0, Step 4 — ADR-0001 (service decomposition for v1).** Accepted 2026-12-15; amended by
+ADR-0002 (messaging, cache and phase order). **Phase 0 is closed.**
+**Deployment plan — ADR-0003 (deployment target and public demo).** Accepted 2026-12-16: two tiers
+from one codebase — canonical five-container Compose locally, public demo on one Render free
+container + Aiven free Postgres/Valkey/Kafka + Vercel Hobby, with a Phase 1 deployment spike as
+the pass/fail gate.
+**Phase 1 — environment and foundations.** Next. Starts with `git init`, the Go module layout and
+the deployment spike; no brokers, cache, NGINX or Redpanda in Phase 1 (D-34).
+
+No open design questions (the explain-back gaps are recorded above as deferred, not passed).
+Phase 0 is closed; Phase 1 can begin.

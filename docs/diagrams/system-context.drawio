@@ -1,0 +1,52 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="orbit-system-context" name="System Context">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1650" pageHeight="700" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t1" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=22;fontStyle=1;fontColor=#111827;" value="ORBIT — System Context" vertex="1">
+          <mxGeometry height="40" width="700" x="80" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="admin" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#9CA3AF;fontColor=#111827;fontSize=12;" value="Platform administrator" vertex="1">
+          <mxGeometry height="56" width="280" x="620" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="sys" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#1F3864;strokeColor=#1F3864;fontColor=#FFFFFF;verticalAlign=middle;" value="&lt;b style=&quot;font-size:18px&quot;&gt;ORBIT&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Logistics-as-a-Service Platform&lt;/span&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="620" y="240" as="geometry" />
+        </mxCell>
+        <mxCell id="tA" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#6B7280;dashed=1;dashPattern=8 4;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontColor=#6B7280;fontSize=11;" value="Company A — Tenant" vertex="1">
+          <mxGeometry height="210" width="360" x="60" y="210" as="geometry" />
+        </mxCell>
+        <mxCell id="dA" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#9CA3AF;fontColor=#111827;fontSize=12;" value="Dispatcher" vertex="1">
+          <mxGeometry height="56" width="220" x="110" y="248" as="geometry" />
+        </mxCell>
+        <mxCell id="vA" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#9CA3AF;fontColor=#111827;fontSize=12;" value="Vehicle devices" vertex="1">
+          <mxGeometry height="56" width="220" x="110" y="330" as="geometry" />
+        </mxCell>
+        <mxCell id="tB" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#6B7280;dashed=1;dashPattern=8 4;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontColor=#6B7280;fontSize=11;" value="Company B — Tenant" vertex="1">
+          <mxGeometry height="210" width="360" x="1120" y="210" as="geometry" />
+        </mxCell>
+        <mxCell id="dB" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#9CA3AF;fontColor=#111827;fontSize=12;" value="Dispatcher" vertex="1">
+          <mxGeometry height="56" width="220" x="1170" y="248" as="geometry" />
+        </mxCell>
+        <mxCell id="vB" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#9CA3AF;fontColor=#111827;fontSize=12;" value="Vehicle devices" vertex="1">
+          <mxGeometry height="56" width="220" x="1170" y="330" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="admin" style="edgeStyle=none;html=1;strokeColor=#6B7280;strokeWidth=1.5;fontColor=#374151;fontSize=10;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;endSize=8;" target="sys" value="onboard · suspend tenants">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="dA" style="edgeStyle=none;html=1;strokeColor=#6B7280;strokeWidth=1.5;fontColor=#374151;fontSize=10;labelBackgroundColor=#FFFFFF;startArrow=block;endArrow=block;endFill=1;endSize=8;" target="sys" value="create delivery · track status">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="vA" style="edgeStyle=none;html=1;strokeColor=#6B7280;strokeWidth=1.5;fontColor=#374151;fontSize=10;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;endSize=8;" target="sys" value="location events · 1 Hz">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="sys" style="edgeStyle=none;html=1;strokeColor=#6B7280;strokeWidth=1.5;fontColor=#374151;fontSize=10;labelBackgroundColor=#FFFFFF;startArrow=block;endArrow=block;endFill=1;endSize=8;" target="dB" value="subcontract offer · accept · POD">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="vB" style="edgeStyle=none;html=1;strokeColor=#6B7280;strokeWidth=1.5;fontColor=#374151;fontSize=10;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;endSize=8;" target="sys" value="location events · 1 Hz × 5,000">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
