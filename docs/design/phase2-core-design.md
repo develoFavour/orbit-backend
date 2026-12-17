@@ -800,33 +800,35 @@ already uses. A JWT would let the edge verify locally but cannot be revoked befo
 deny-list — which is a database lookup anyway.
 
 **Q-02 — Postgres row-level security as a second wall?**
-Recommendation: **yes, in Phase 2**. Every transaction sets `app.tenant_id`; policies on tenant tables
-filter on it. Application code still filters explicitly. It costs one `SET LOCAL` per transaction and
-catches the one forgotten `WHERE tenant_id = $1` that NFR-06 says must never happen. Tests run as a
-role that bypasses RLS so fixtures can be created.
+**Decided 2026-12-17: yes.** Every transaction sets `app.tenant_id`; policies on tenant tables filter
+on it. Application code still filters explicitly. It costs one `SET LOCAL` per transaction and catches
+the one forgotten `WHERE tenant_id = $1` that NFR-06 says must never happen. Tests run as a role that
+bypasses RLS so fixtures can be created. Note the consequence for Q-01: the tenant id that drives RLS
+must come from a record the database can check, not from a claim the client could outlive.
 
 **Q-03 — Idempotency keys: Postgres or Redis?**
-Recommendation: **Postgres authoritative, Redis (Phase 4) only as a front cache.** The roadmap line
-"Redis for idempotency keys" (Phase 4) and D-33's "Redis is a derived cache only" pull in opposite
-directions; the table in §5.7 resolves it in favour of correctness. This is worth an amendment note in
-ADR-0002 when Phase 4 starts.
+**Decided 2026-12-17: Postgres authoritative, Redis (Phase 4) only as a front cache.** The roadmap
+line "Redis for idempotency keys" (Phase 4) and D-33's "Redis is a derived cache only" pull in
+opposite directions; the table in §5.7 resolves it in favour of correctness. This is worth an
+amendment note in ADR-0002 when Phase 4 starts.
 
 **Q-04 — Obligation status: view or cached column?**
-Recommendation: **view** (§5.5). It removes a whole class of drift bugs and matches D-06/D-09. If a
+**Decided 2026-12-17: view** (§5.5). It removes a whole class of drift bugs and matches D-06/D-09. If a
 list query ever gets slow, cache in front, do not store in place of the log.
 
 **Q-05 — Assignment history: table or columns on the delivery?**
-Recommendation: **table** (§5.3), because FR-16 requires reassignment with preserved history and
+**Decided 2026-12-17: table** (§5.3), because FR-16 requires reassignment with preserved history and
 because the unique partial index is what makes NFR-05 true. Columns would force us back to
 read-then-write.
 
 **Q-06 — "Completed by silence": derived or stored?**
-Recommendation: **derived** (§6.1), consistent with D-09/D-26. Explicit acceptance (FR-42) is the only
-path that stores `COMPLETED`. The consequence: reports must use `effective_status`, not the column.
-If you prefer a stored status, it needs a scheduler, and D-09 has to be amended.
+**Decided 2026-12-17: derived** (§6.1), consistent with D-09/D-26. Explicit acceptance (FR-42) is the
+only path that stores `COMPLETED`. The consequence: reports must use `effective_status`, not the
+column. If you prefer a stored status, it needs a scheduler, and D-09 has to be amended.
 
-**Q-07 — Diagram debt.** Before M1 you owe the Level 2 redraw (worker + RabbitMQ + Redis) and, for
-Phase 2, a data-model diagram. I can draft the entity boxes; you own the final drawing.
+**Q-07 — Diagram debt.**
+**Decided 2026-12-17: I draw both.** Level 2 redraw (worker + RabbitMQ + Redis) and the Phase 2
+data-model diagram; you review and own the corrections, as with the first Level 2 draft.
 
 ---
 
