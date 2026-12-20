@@ -97,19 +97,29 @@ ADR-0002 (messaging, cache and phase order). **Phase 0 is closed.**
 from one codebase — canonical five-container Compose locally, public demo on one Render free
 container + Aiven free Postgres/Valkey/Kafka + Vercel Hobby, with a Phase 1 deployment spike as
 the pass/fail gate.
-**Phase 1 — environment and foundations.** In progress (started 2026-12-16). Done so far:
-`orbit-backend` repository initialized and pushed to GitHub; Go module at the repo root; Compose
-with PostgreSQL only (host port 54320 — native PostgreSQL 18 owns 5432 on this laptop);
-environment config; structured logging; PostgreSQL pool with bounded connections; embedded SQL
-migration runner (advisory lock, per-migration transaction, checksum guard) with
-`0001_init.sql` creating the `core` schema; Core HTTP skeleton with `/healthz`, `/readyz`, JSON
-errors, request IDs, access logs, panic recovery and graceful shutdown; unit + PostgreSQL
-integration tests; GitHub Actions CI. Demo packaging for the deployment spike is also written:
-`cmd/orbit-demo` runs the five services in one process (edge public on `$PORT`, Core with its
-pool, ingest/projector/worker stand-ins, boot migration before listeners, bounded 1 evt/s SSE stub
-with a 100 evt/s 30 s burst trigger, optional Aiven Valkey/Kafka heartbeats) plus
-`deploy/demo/Dockerfile` (multi-stage, distroless nonroot). Next: deploy and measure the
-deployment spike (ADR-0003 gate). Phase 1 creates no brokers, cache, NGINX or Redpanda (D-34).
+**Phase 1 — environment and foundations.** Complete 2026-12-20. Repository initialized, Go module,
+Compose with PostgreSQL only (host port 54320 — native PostgreSQL 18 owns 5432 on this laptop),
+environment config, structured logging, bounded PostgreSQL pool, embedded migration runner with
+`0001_init.sql`, Core HTTP skeleton with `/healthz`, `/readyz`, JSON errors, request IDs, access logs,
+panic recovery and graceful shutdown, unit + PostgreSQL integration tests, GitHub Actions CI, demo
+packaging (`cmd/orbit-demo` + distroless image). **Deployment spike PASS 2026-12-20** (ADR-0003 gate):
+live on Render free `orbit-demo` + Aiven free PostgreSQL/Valkey/Kafka; process ran 3 d 22 h 58 m with
+11,397 Valkey and 11,397 Kafka heartbeat successes and 0 failures; 20 evt/s test used 0.59% of one
+core and peaked at 24.6 MB RSS; redeploy during polling lost 0/76 `/readyz` probes; SSE cost
+137–141 bytes/event → 0.36 GB/month at 1 evt/s against the 5 GB budget; the literal 24 h single SSE
+connection was not achieved (stream EOF after 1 h 14 m on Render's proxy — recorded as a deviation and
+a Phase 5 design input). Full log: `docs/spikes/phase1-deployment-spike.md`.
+
+**Phase 2 — Core services.** Design in progress (branch `phase-2-design`). Draft in
+`docs/design/phase2-core-design.md`: scope, plain-words domain model, use case → endpoint map, draft
+`core` schema, state machines, the four concurrency invariants, milestones M1–M6, test plan.
+**ADR-0004 accepted 2026-12-20:** opaque bearer sessions stored hashed in PostgreSQL (12 h sliding),
+not JWT — revocation is immediate for suspension, logout and role changes, and the same lookup supplies
+the tenant id for row-level security (Q-02, accepted). Also settled: Postgres-authoritative idempotency
+keys (Q-03), obligation status as a view over the append-only log (Q-04), assignment history as a table
+with a unique partial index (Q-05), 72 h completion derived at read time (Q-06). Level 2 containers
+redrawn in `containers.drawio` with worker, RabbitMQ and Redis (Q-07); PNG re-export pending. Next:
+Phase 2 data-model diagram, then milestone M1.
 
 No open design questions (the explain-back gaps are recorded above as deferred, not passed).
-Phase 0 is closed; Phase 1 can begin.
+Phase 0 and Phase 1 are closed; Phase 2 design precedes Phase 2 code.

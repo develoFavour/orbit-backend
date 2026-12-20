@@ -71,9 +71,9 @@ container diagram, not here.
 
 ## Level 2 — Containers
 
-> **Amended by ADR-0002 (2026-12-15):** the final stack adds a **worker** container plus
-> **RabbitMQ** and **Redis** in Phases 3–5. This diagram still shows the original four-container
-> view; the redraw is pending.
+> **Redrawn 2026-12-20 (ADR-0002, ADR-0003):** added the **worker** container, **RabbitMQ**
+> (work queue for asynchronous jobs) and **Redis** (derived cache only). Source updated in
+> `containers.drawio`; `containers.png` still needs re-exporting from draw.io.
 >
 > **Deployment note (ADR-0003, 2026-12-16):** the container view does not change. The canonical
 > five-container stack runs locally via Compose; the public demo packages the same five services
@@ -90,6 +90,7 @@ nothing.
 |---|---|
 | Sharp box, pale navy fill, navy border, two-line label | a **container** we build and run |
 | Cylinder, same fill | stored state — a database, not a process |
+| Amber cylinder | a derived cache — losing it must never lose a fact |
 | Dashed grey outline labelled "ORBIT — system boundary" | the line where our code stops |
 | Grey rounded box | a human, outside our control |
 | Grey sharp box | a machine, outside our control |
@@ -119,8 +120,11 @@ behind the front door.
 | **Core** | Deliveries, grants, obligations, audit — and every read that needs authorisation | Holds the writes that must all-or-nothing together (grant + obligation) |
 | **Telemetry ingest** | Device credentials, tenant attribution, acceptance | Must absorb 5,000 evt/s and 10× bursts without a human's request waiting behind them |
 | **Position projector** | Last known position per vehicle | Allows late events to be dropped by timestamp instead of overwriting a newer position |
+| **Worker** | Asynchronous jobs — notifications first | Work that must not make a human request wait; consumes jobs from a queue and can be restarted independently (D-33) |
 | **PostgreSQL** | Two schemas: core tables, position table | One writer per schema (D-23); one backup, one transaction boundary, one thing to run |
-| **Broker** | The telemetry stream, partitioned by vehicle | Durability, buffering, replay, per-vehicle ordering (D-21) |
+| **Broker (Redpanda)** | The telemetry stream, partitioned by vehicle | Durability, buffering, replay, per-vehicle ordering (D-21) |
+| **RabbitMQ** | Work queue for asynchronous jobs | Jobs need acknowledgment, retry and a dead-letter path, not a replayable event log (D-33) |
+| **Redis** | Derived cache: latest positions, idempotency front, rate limits, read cache | Speed only; PostgreSQL stays the sole source of truth (D-33) |
 
 ### The flows
 
@@ -136,6 +140,10 @@ behind the front door.
 | 8 | Broker → projector | consume | Builds the read model in arrival-independent order |
 | 9 | Broker → API edge | live positions | The edge holds the browser connections; it subscribes rather than polls |
 | 10 | Projector → PostgreSQL | SQL | Writes the one row per vehicle that a screen shows on connect |
+| 11 | Core → RabbitMQ | jobs (outbox relay) | Writes the job in the same transaction as the fact that caused it; the relay publishes after commit (D-33) |
+| 12 | RabbitMQ → Worker | consume | Asynchronous work with acks, retries and a dead-letter queue |
+| 13 | Core → Redis | read cache | An optimisation in front of PostgreSQL, never a replacement for it |
+| 14 | Projector → Redis | latest positions | The hot read path for current position; the database remains the durable copy |
 
 ### Decisions baked into this drawing
 
@@ -150,8 +158,9 @@ isolation can drift out of sync.
 ### Rule for this level
 
 If a box could be opened up to reveal a module or a table, it belongs one level down —
-in a component diagram or the schema, not here. Four containers is a choice, not an
-observation: more than this is a distributed system we cannot operate on one laptop.
+in a component diagram or the schema, not here. Five containers (plus the broker, queue and cache
+they depend on) is a choice, not an observation: more than this is a distributed system we cannot
+operate on one laptop.
 
 ---
 
