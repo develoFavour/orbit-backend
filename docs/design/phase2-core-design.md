@@ -257,21 +257,25 @@ CREATE TABLE core.users (
     UNIQUE (tenant_id, lower(email))       -- same email may exist in two tenants
 );
 
--- Bearer tokens. Only the hash is stored; the plaintext is shown once at login.
+-- Bearer tokens (ADR-0004). Only the hash is stored; the plaintext is shown once at login.
+-- Lifetime is 12 h, slid forward on use when less than 6 h remain.
 CREATE TABLE core.sessions (
     token_hash  bytea PRIMARY KEY,         -- SHA-256 of 32 random bytes
     user_id     uuid NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,
     tenant_id   uuid NOT NULL REFERENCES core.tenants(id),
     created_at  timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),
     expires_at  timestamptz NOT NULL,
     revoked_at  timestamptz
 );
+CREATE INDEX sessions_by_user ON core.sessions (user_id) WHERE revoked_at IS NULL;
 ```
 
-**Why a session table instead of a JWT** is an open question (Q-01). The table above is the
-opaque-token option: revocation is a row update, so suspending a tenant (UC-18) takes effect on the
-next request instead of after a token expires. The cost is one lookup per request, on a database we
-are already talking to.
+**Why a session table instead of a JWT** — decided in **ADR-0004**: the session row is the authority,
+because suspension (UC-18), logout-everywhere and role changes must take effect on the next request,
+and a signed claim cannot be recalled. The same lookup joins `users` and `tenants` and produces the
+`app.tenant_id` that row-level security needs, so it is the first step of every transaction rather
+than an extra hop. The measured cost at the 200 rps target is roughly 2% of one core.
 
 ### 5.2 Fleet
 
@@ -794,10 +798,12 @@ Each one has a recommendation, but these are architecture choices and you own th
 built until you answer.
 
 **Q-01 — Session tokens: opaque or JWT?**
-Recommendation: **opaque token stored hashed in Postgres** (`core.sessions`). Revocation is immediate,
-which UC-18 (suspend) and logout need; the cost is one indexed lookup per request, on a database Core
-already uses. A JWT would let the edge verify locally but cannot be revoked before expiry without a
-deny-list — which is a database lookup anyway.
+**Decided 2026-12-20: opaque token stored hashed in Postgres, recorded in ADR-0004.** Revocation is
+immediate, which UC-18 (suspend), logout-everywhere and role changes need; the cost is one indexed
+lookup per request, on a database Core already uses and inside the transaction it was already opening.
+A JWT would let the edge verify locally but cannot be revoked before expiry without a deny-list — which
+is a database lookup anyway. The stateless property is real, but in this topology it saves a query, not
+a network hop.
 
 **Q-02 — Postgres row-level security as a second wall?**
 **Decided 2026-12-17: yes.** Every transaction sets `app.tenant_id`; policies on tenant tables filter
