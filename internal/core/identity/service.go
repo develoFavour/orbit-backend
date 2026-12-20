@@ -16,6 +16,7 @@ import (
 
 	"github.com/develoFavour/orbit-backend/internal/core/audit"
 	"github.com/develoFavour/orbit-backend/internal/core/auth"
+	"github.com/develoFavour/orbit-backend/internal/core/idem"
 	"github.com/develoFavour/orbit-backend/internal/core/store"
 	"github.com/develoFavour/orbit-backend/internal/httpx"
 	"github.com/develoFavour/orbit-backend/internal/reqctx"
@@ -218,12 +219,12 @@ func (s *Service) ListTenants(ctx context.Context, actor auth.Principal) ([]Tena
 	return tenants, nil
 }
 
-// SuspendTenant suspends a tenant and revokes every user session immediately
-// (UC-18). Grants and device credentials are revoked here too once those
-// tables arrive in M4/M2; today the tenant status check in Resolve and the
-// tenant-scoped queries already block the suspended tenant on every path.
-// Data is retained, never deleted.
-func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenantID string) error {
+// SuspendTenant suspends a tenant and revokes every user session and device
+// credential immediately (UC-18). Grants are revoked here too once that table
+// arrives in M4. The transaction runs with the target tenant's RLS context, so
+// the fleet tables need no platform-administrator bypass (FR-04). Data is
+// retained, never deleted.
+func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenantID string, rec *idem.Recorder) error {
 	if actor.Kind != auth.KindPlatform {
 		return httpx.E(403, "FORBIDDEN", "platform administrator only")
 	}
@@ -231,7 +232,13 @@ func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenan
 		return httpx.E(404, "TENANT_NOT_FOUND", "tenant not found")
 	}
 
-	return store.WithPlatform(ctx, s.Pool, func(tx pgx.Tx) error {
+	return store.WithTenant(ctx, s.Pool, tenantID, func(tx pgx.Tx) error {
+		if err := rec.Begin(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		if rec.Replayed() {
+			return nil
+		}
 		var slug string
 		err := tx.QueryRow(ctx, `
 			UPDATE core.tenants
@@ -261,17 +268,30 @@ func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenan
 		if err != nil {
 			return err
 		}
+		credTag, err := tx.Exec(ctx, `
+			UPDATE core.device_credentials SET revoked_at = now()
+			 WHERE tenant_id = $1 AND revoked_at IS NULL`, tenantID)
+		if err != nil {
+			return err
+		}
 
-		return audit.Write(ctx, tx, audit.Event{
-			TenantID:      tenantID,
-			ActorType:     "platform_admin",
-			ActorID:       actor.UserID,
-			Action:        "tenant.suspended",
-			SubjectType:   "tenant",
-			SubjectID:     tenantID,
-			After:         map[string]any{"slug": slug, "sessions_revoked": tag.RowsAffected()},
+		if err := audit.Write(ctx, tx, audit.Event{
+			TenantID:    tenantID,
+			ActorType:   "platform_admin",
+			ActorID:     actor.UserID,
+			Action:      "tenant.suspended",
+			SubjectType: "tenant",
+			SubjectID:   tenantID,
+			After: map[string]any{
+				"slug":                slug,
+				"sessions_revoked":    tag.RowsAffected(),
+				"credentials_revoked": credTag.RowsAffected(),
+			},
 			CorrelationID: reqctx.RequestID(ctx),
-		})
+		}); err != nil {
+			return err
+		}
+		return rec.Record(ctx, tx, tenantID, map[string]string{"status": "suspended"})
 	})
 }
 
@@ -313,7 +333,7 @@ func (s *Service) ListPlatformAudit(ctx context.Context, actor auth.Principal, l
 }
 
 // CreateUser adds a user to the caller's tenant (UC-02).
-func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn, password, role string) (User, error) {
+func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn, password, role string, rec *idem.Recorder) (User, error) {
 	if actor.Kind != auth.KindUser || actor.Role != "tenant_admin" {
 		return User{}, httpx.E(403, "FORBIDDEN", "tenant administrator only")
 	}
@@ -331,6 +351,12 @@ func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn,
 
 	var user User
 	err = store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
+		if err := rec.Begin(ctx, tx, actor.TenantID); err != nil {
+			return err
+		}
+		if rec.Replayed() {
+			return nil
+		}
 		err := tx.QueryRow(ctx, `
 			INSERT INTO core.users (tenant_id, email, password_hash, role)
 			VALUES ($1, $2, $3, $4)
@@ -343,7 +369,7 @@ func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn,
 		if err != nil {
 			return err
 		}
-		return audit.Write(ctx, tx, audit.Event{
+		if err := audit.Write(ctx, tx, audit.Event{
 			TenantID:      actor.TenantID,
 			ActorType:     "user",
 			ActorID:       actor.UserID,
@@ -352,7 +378,10 @@ func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn,
 			SubjectID:     user.ID,
 			After:         map[string]any{"email": email, "role": role},
 			CorrelationID: reqctx.RequestID(ctx),
-		})
+		}); err != nil {
+			return err
+		}
+		return rec.Record(ctx, tx, actor.TenantID, map[string]any{"user": user})
 	})
 	if err != nil {
 		return User{}, err
@@ -399,7 +428,7 @@ type UpdateUserInput struct {
 
 // UpdateUser changes a user's role or status. Role changes take effect on the
 // next request because the role is read live from core.users (ADR-0004).
-func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID string, in UpdateUserInput) (User, error) {
+func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID string, in UpdateUserInput, rec *idem.Recorder) (User, error) {
 	if actor.Kind != auth.KindUser || actor.Role != "tenant_admin" {
 		return User{}, httpx.E(403, "FORBIDDEN", "tenant administrator only")
 	}
@@ -418,6 +447,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID
 
 	var out User
 	err := store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
+		if err := rec.Begin(ctx, tx, actor.TenantID); err != nil {
+			return err
+		}
+		if rec.Replayed() {
+			return nil
+		}
 		err := tx.QueryRow(ctx, `
 			SELECT id::text, tenant_id::text, email, role, status, created_at
 			  FROM core.users
@@ -456,7 +491,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID
 			}
 		}
 
-		return audit.Write(ctx, tx, audit.Event{
+		if err := audit.Write(ctx, tx, audit.Event{
 			TenantID:      actor.TenantID,
 			ActorType:     "user",
 			ActorID:       actor.UserID,
@@ -466,7 +501,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID
 			Before:        before,
 			After:         map[string]any{"role": out.Role, "status": out.Status},
 			CorrelationID: reqctx.RequestID(ctx),
-		})
+		}); err != nil {
+			return err
+		}
+		return rec.Record(ctx, tx, actor.TenantID, map[string]any{"user": out})
 	})
 	if err != nil {
 		return User{}, err

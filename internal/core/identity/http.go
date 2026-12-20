@@ -2,8 +2,10 @@ package identity
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/develoFavour/orbit-backend/internal/core/auth"
+	"github.com/develoFavour/orbit-backend/internal/core/idem"
 	"github.com/develoFavour/orbit-backend/internal/httpx"
 )
 
@@ -51,7 +53,22 @@ type loginResponse struct {
 	Principal principalView `json:"principal"`
 }
 
+// rejectIdempotencyKey refuses a key on routes whose response carries a
+// one-time secret or session token. Storing that response in the idempotency
+// table would persist the plaintext, violating the hash-only rule.
+func rejectIdempotencyKey(w http.ResponseWriter, r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
+		return false
+	}
+	httpx.WriteError(w, r, http.StatusBadRequest, "IDEMPOTENCY_NOT_SUPPORTED",
+		"this route returns a one-time secret or session token and cannot be replayed")
+	return true
+}
+
 func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
 	var in struct {
 		TenantSlug string `json:"tenant_slug"`
 		Email      string `json:"email"`
@@ -74,6 +91,9 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleActivate(w http.ResponseWriter, r *http.Request) {
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
 	var in struct {
 		TenantSlug string `json:"tenant_slug"`
 		Email      string `json:"email"`
@@ -97,6 +117,9 @@ func (s *Service) handleActivate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handlePlatformLogin(w http.ResponseWriter, r *http.Request) {
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
 	var in struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
@@ -135,6 +158,9 @@ func (s *Service) handleOnboard(w http.ResponseWriter, r *http.Request) {
 	p, err := requirePlatform(r)
 	if err != nil {
 		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rejectIdempotencyKey(w, r) {
 		return
 	}
 	var in OnboardInput
@@ -184,8 +210,17 @@ func (s *Service) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, r, err)
 		return
 	}
-	if err := s.SuspendTenant(r.Context(), p, r.PathValue("tenantID")); err != nil {
+	rec, err := idem.FromRequest(r, http.StatusOK)
+	if err != nil {
 		httpx.WriteErr(w, r, err)
+		return
+	}
+	if err := s.SuspendTenant(r.Context(), p, r.PathValue("tenantID"), rec); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rec.Replayed() {
+		rec.WriteReplay(w)
 		return
 	}
 	httpx.Write(w, http.StatusOK, map[string]string{"status": "suspended"})
@@ -193,6 +228,11 @@ func (s *Service) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	p, err := requireTenantAdmin(r)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	rec, err := idem.FromRequest(r, http.StatusCreated)
 	if err != nil {
 		httpx.WriteErr(w, r, err)
 		return
@@ -206,9 +246,13 @@ func (s *Service) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, r, err)
 		return
 	}
-	user, err := s.CreateUser(r.Context(), p, in.Email, in.Password, in.Role)
+	user, err := s.CreateUser(r.Context(), p, in.Email, in.Password, in.Role, rec)
 	if err != nil {
 		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rec.Replayed() {
+		rec.WriteReplay(w)
 		return
 	}
 	httpx.Write(w, http.StatusCreated, map[string]any{"user": user})
@@ -234,14 +278,23 @@ func (s *Service) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, r, err)
 		return
 	}
+	rec, err := idem.FromRequest(r, http.StatusOK)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
 	var in UpdateUserInput
 	if err := httpx.DecodeJSON(r, &in); err != nil {
 		httpx.WriteErr(w, r, err)
 		return
 	}
-	user, err := s.UpdateUser(r.Context(), p, r.PathValue("userID"), in)
+	user, err := s.UpdateUser(r.Context(), p, r.PathValue("userID"), in, rec)
 	if err != nil {
 		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rec.Replayed() {
+		rec.WriteReplay(w)
 		return
 	}
 	httpx.Write(w, http.StatusOK, map[string]any{"user": user})

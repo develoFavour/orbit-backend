@@ -18,6 +18,7 @@ import (
 	"github.com/develoFavour/orbit-backend/internal/config"
 	"github.com/develoFavour/orbit-backend/internal/core"
 	"github.com/develoFavour/orbit-backend/internal/core/auth"
+	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
 	"github.com/develoFavour/orbit-backend/internal/logging"
 	"github.com/develoFavour/orbit-backend/internal/postgres"
@@ -81,8 +82,10 @@ func run() error {
 
 	authSvc := &auth.Service{Pool: pool}
 	identitySvc := identity.NewService(pool, authSvc)
+	fleetSvc := fleet.NewService(pool, authSvc)
 	server := core.NewServer(logger, pool, core.BuildInfo{Version: version, Commit: commit},
-		core.WithIdentity(identitySvc))
+		core.WithIdentity(identitySvc),
+		core.WithFleet(fleetSvc))
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           server.Handler(),

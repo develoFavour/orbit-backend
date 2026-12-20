@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
 )
 
@@ -36,6 +37,7 @@ type Server struct {
 	db       Pinger
 	build    BuildInfo
 	identity *identity.Service
+	fleet    *fleet.Service
 }
 
 // Option configures optional Core subsystems.
@@ -44,6 +46,11 @@ type Option func(*Server)
 // WithIdentity mounts the Phase 2 identity and tenancy routes.
 func WithIdentity(svc *identity.Service) Option {
 	return func(s *Server) { s.identity = svc }
+}
+
+// WithFleet mounts the Phase 2 fleet routes (vehicles, drivers, credentials).
+func WithFleet(svc *fleet.Service) Option {
+	return func(s *Server) { s.fleet = svc }
 }
 
 // NewServer creates the Core HTTP server.
@@ -74,6 +81,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/readyz", methodNotAllowed("GET, HEAD"))
 	if s.identity != nil {
 		s.identity.Register(mux)
+	}
+	if s.fleet != nil {
+		s.fleet.Register(mux)
 	}
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("/", s.handleNotFound)

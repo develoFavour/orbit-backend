@@ -175,6 +175,13 @@ Conventions used below:
 | POST | `/v1/drivers` | tenant admin | register driver, optionally attach to a vehicle | FR-07 |
 | GET | `/v1/drivers` | any tenant user | list drivers | FR-09 |
 
+**Implemented in migration `0003_fleet.sql` (M2):** vehicles, drivers and device credentials with
+RLS policies (no platform-admin bypass, per FR-04). `vehicle.assigned` is derived in the read model,
+never stored; until M3's assignments table exists no assignment can be open, so it is `false` and
+`effective_status` equals `op_status`. M3 replaces that one placeholder with the open-assignment
+query. Device credentials are hashed at rest and one active credential per vehicle is enforced by a
+partial unique index; suspension revokes active credentials in the same transaction as sessions.
+
 ### 4.4 Deliveries
 
 | Method | Path | Who | Purpose | UC/FR |
@@ -346,7 +353,9 @@ CREATE UNIQUE INDEX device_credentials_one_active
 ```
 
 Note there is no `assigned` value in `op_status`. "Assigned" is derived from an open assignment, so a
-vehicle cannot be `available` and assigned at the same time.
+vehicle cannot be `available` and assigned at the same time. **Implemented in migration
+`0003_fleet.sql` (M2):** the three fleet tables plus RLS policies and case-insensitive plate
+uniqueness per tenant; `assigned` is computed in the read model, not a column.
 
 ### 5.3 Deliveries and assignments
 
@@ -732,6 +741,15 @@ written in the same transaction as the effect, so a crash cannot leave "effect w
 Some operations are idempotent without a key because of a unique constraint: accepting an already
 accepted offer returns the existing grant (200), and confirming an already settled obligation returns
 200 with the same state.
+
+Post-validation, the key is claimed and the stored response written in the same transaction as the
+effect; replay returns the same JSON value (the `jsonb` column may reorder object keys). User
+creation, user updates, suspension and fleet mutations are wired in M1/M2; later milestones wire
+their domain mutations as they land. **One-time-secret exception:** routes whose response contains a
+one-time secret or session token — login, activation, platform login, platform onboarding and
+device-credential issuance — refuse a supplied key with `400 IDEMPOTENCY_NOT_SUPPORTED`, because
+storing that response would persist plaintext secrets or tokens, defeating hash-only storage.
+Revoking a device credential is naturally idempotent (`204` on repeat).
 
 ### 8.5 Errors
 

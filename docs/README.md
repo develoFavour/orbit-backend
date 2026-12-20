@@ -25,7 +25,7 @@ These rules came out of the design conversation and they are the contract, not d
 | **Plain words before codes** | No acronym, ID or piece of jargon is used before it is explained in one plain sentence. `FR-37` must arrive as "the obligation's status is replayed from its event log", not as a number to look up. |
 | **Explain-back gate** | A step is not finished when the diagram is drawn or the doc is written. It is finished when you can restate it in your own words, unaided. Understanding is the deliverable. |
 
-> **Gate log.** 2026-12-14 — Level 2 (containers) and the delivery lifecycle were accepted without an explain-back, at your instruction ("Proceed"). Recorded as an open gap: the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions have not been restated in your own words. The gap closes only by answering the drill. 2026-12-15 — decisions D-20 to D-31 are confirmed (D-30's cancellation-fee term is 0 days, due immediately) and the diagrams no longer say *proposal*. The explain-back was **deferred, not passed**: you asked to come back to it as long as it does not block building. It does not block code, but the gap stays open — it blocks the stated goal of defending the architecture unaided, so it must be closed before the portfolio write-up and interview practice. Still unrestated: why a fee is born `DUE`, the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions. 2026-12-16 — deployment target agreed in plain-language discussion and recorded as ADR-0003 (Render free single container for the public demo, Aiven free data services, Vercel Hobby for the frontend, canonical five-container Compose local, Phase 1 spike as the gate). Explain-back was **deferred, not passed** on the same condition: it closes only by restating unaided, before portfolio write-up and interview practice. Unrestated: why there are two tiers, why the demo runs all five services in one container, why Render's 5 GB egress caps public telemetry, and why Fly.io is not a card-free primary. 2026-12-20 — M1 (identity and tenancy) implemented with tests. **M1 explain-back drill passed 2026-12-20:** you restated that tenant id must come from the server-verified session, not the path or body, and that trusting the request would let Tenant A read or change Tenant B's records; I added the RLS consequence — the second wall would be fed the same forged value and enforce the attacker's tenant. The ADR-0004/Phase 2 design decisions (opaque vs JWT, RLS as a second wall, Postgres-authoritative idempotency, obligation status as a view, assignment history, derived 72 h completion) remain **deferred, not passed**.
+> **Gate log.** 2026-12-14 — Level 2 (containers) and the delivery lifecycle were accepted without an explain-back, at your instruction ("Proceed"). Recorded as an open gap: the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions have not been restated in your own words. The gap closes only by answering the drill. 2026-12-15 — decisions D-20 to D-31 are confirmed (D-30's cancellation-fee term is 0 days, due immediately) and the diagrams no longer say *proposal*. The explain-back was **deferred, not passed**: you asked to come back to it as long as it does not block building. It does not block code, but the gap stays open — it blocks the stated goal of defending the architecture unaided, so it must be closed before the portfolio write-up and interview practice. Still unrestated: why a fee is born `DUE`, the two-lane argument, the "edge never touches the database" trade-off, and the lifecycle transitions. 2026-12-16 — deployment target agreed in plain-language discussion and recorded as ADR-0003 (Render free single container for the public demo, Aiven free data services, Vercel Hobby for the frontend, canonical five-container Compose local, Phase 1 spike as the gate). Explain-back was **deferred, not passed** on the same condition: it closes only by restating unaided, before portfolio write-up and interview practice. Unrestated: why there are two tiers, why the demo runs all five services in one container, why Render's 5 GB egress caps public telemetry, and why Fly.io is not a card-free primary. 2026-12-20 — M1 (identity and tenancy) implemented with tests. **M1 explain-back drill passed 2026-12-20:** you restated that tenant id must come from the server-verified session, not the path or body, and that trusting the request would let Tenant A read or change Tenant B's records; I added the RLS consequence — the second wall would be fed the same forged value and enforce the attacker's tenant. The ADR-0004/Phase 2 design decisions (opaque vs JWT, RLS as a second wall, Postgres-authoritative idempotency, obligation status as a view, assignment history, derived 72 h completion) remain **deferred, not passed**. 2026-12-20 — M2 (fleet) implemented on `feature/fleet-management`: migration `0003_fleet.sql` (vehicles, drivers, device credentials with RLS and one-active-credential index), fleet endpoints, idempotency wired for vehicle/driver/user/suspend mutations and refused explicitly on one-time-secret routes, suspension revokes credentials. **M2 explain-back drill pending (not passed):** why is `assigned` derived and not stored?
 
 ### The loop for every concept
 
@@ -110,7 +110,7 @@ core and peaked at 24.6 MB RSS; redeploy during polling lost 0/76 `/readyz` prob
 connection was not achieved (stream EOF after 1 h 14 m on Render's proxy — recorded as a deviation and
 a Phase 5 design input). Full log: `docs/spikes/phase1-deployment-spike.md`.
 
-**Phase 2 — Core services.** Design in progress (branch `phase-2-design`). Draft in
+**Phase 2 — Core services.** Design merged to `main` (`48e67c7`). Draft in
 `docs/design/phase2-core-design.md`: scope, plain-words domain model, use case → endpoint map, draft
 `core` schema, state machines, the four concurrency invariants, milestones M1–M6, test plan.
 **ADR-0004 accepted 2026-12-20:** opaque bearer sessions stored hashed in PostgreSQL (12 h sliding),
@@ -120,14 +120,20 @@ keys (Q-03), obligation status as a view over the append-only log (Q-04), assign
 with a unique partial index (Q-05), 72 h completion derived at read time (Q-06). Level 2 containers
 redrawn in `containers.drawio` with worker, RabbitMQ and Redis (Q-07); PNG re-export pending.
 Phase 2 data-model diagram (18 tables + relations) in `docs/diagrams/data-model-phase2.drawio`
-(PNG export pending; relationship notes in `docs/diagrams/README.md`). Design merged to `main`
-(`48e67c7`). **M1 (identity and tenancy) implemented on branch `phase-2-m1`:** migration
-`0002_identity.sql` (identity tables, append-only audit, idempotency keys, RLS policies), argon2id
-passwords, opaque bearer sessions (12 h sliding, role read live), one-time activation secret for the
-first tenant admin, platform login/onboard/suspend/audit, tenant user management, explicit
+(PNG export pending; relationship notes in `docs/diagrams/README.md`).
+**M1 (identity and tenancy) merged to `main` at `95d0637`** (branch `feature/identity-and-tenancy`):
+migration `0002_identity.sql` (identity tables, append-only audit, idempotency keys, RLS policies),
+argon2id passwords, opaque bearer sessions (12 h sliding, role read live), one-time activation secret
+for the first tenant admin, platform login/onboard/suspend/audit, tenant user management, explicit
 `tenant_id` filters plus RLS tests, bootstrap platform admin from env. **M1 explain-back drill
-passed 2026-12-20.** Next: M2 fleet (vehicles, drivers, device credentials, derived vehicle state)
-and wiring `Idempotency-Key` handling with the first M2 mutations.
+passed 2026-12-20.**
+**M2 (fleet) implemented on `feature/fleet-management`, explain-back pending:** migration
+`0003_fleet.sql` (vehicles, drivers, device credentials, RLS with no platform bypass, plate unique
+per tenant case-insensitively, one active credential per vehicle), fleet endpoints, derived vehicle
+state (assigned false until M3 assignments exist), `Idempotency-Key` wired for vehicle/driver/user/
+suspend mutations and explicitly refused on one-time-secret routes, suspension revokes credentials.
+Next: M2 explain-back gate ("Why is `assigned` derived and not stored?") before M3 deliveries and
+assignments.
 
 No open design questions (the explain-back gaps are recorded above as deferred, not passed).
 Phase 0 and Phase 1 are closed; Phase 2 design precedes Phase 2 code.
