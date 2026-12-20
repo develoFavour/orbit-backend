@@ -40,6 +40,36 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DBMaxConns != 10 {
 		t.Errorf("DBMaxConns = %d, want 10", cfg.DBMaxConns)
 	}
+	if cfg.BootstrapAdminEmail != "" || cfg.BootstrapAdminPassword != "" {
+		t.Errorf("bootstrap admin defaults should be empty, got %q / %q", cfg.BootstrapAdminEmail, cfg.BootstrapAdminPassword)
+	}
+}
+
+func TestLoadBootstrapAdminPair(t *testing.T) {
+	cfg, err := load(env(map[string]string{
+		"ORBIT_DATABASE_URL":             "postgres://orbit:orbit@localhost:5432/orbit",
+		"ORBIT_BOOTSTRAP_ADMIN_EMAIL":    " admin@example.com ",
+		"ORBIT_BOOTSTRAP_ADMIN_PASSWORD": "change-this-to-something-long",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.BootstrapAdminEmail != "admin@example.com" {
+		t.Errorf("BootstrapAdminEmail = %q", cfg.BootstrapAdminEmail)
+	}
+	if cfg.BootstrapAdminPassword != "change-this-to-something-long" {
+		t.Errorf("BootstrapAdminPassword was not preserved")
+	}
+
+	for _, k := range []string{"ORBIT_BOOTSTRAP_ADMIN_EMAIL", "ORBIT_BOOTSTRAP_ADMIN_PASSWORD"} {
+		vars := map[string]string{
+			"ORBIT_DATABASE_URL": "postgres://orbit:orbit@localhost:5432/orbit",
+		}
+		vars[k] = "only-one-set"
+		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), "ORBIT_BOOTSTRAP_ADMIN_EMAIL") {
+			t.Errorf("only %s set: error = %v, want an error naming both variables", k, err)
+		}
+	}
 }
 
 func TestLoadMissingDatabaseURL(t *testing.T) {

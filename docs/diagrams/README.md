@@ -308,6 +308,37 @@ someone updates. Drawing it forced decisions D-28 to D-31, confirmed 2026-12-15.
 
 ---
 
+## Data model — Phase 2 (core schema)
+
+Source: `data-model-phase2.drawio` (PNG export pending). It shows the 18 tables of the `core` schema
+grouped by area — identity and tenancy, fleet, deliveries/offers/grants, money and disputes, audit and
+idempotency. Full DDL and rationale live in `../design/phase2-core-design.md` §5.
+
+Every tenant-owned table carries `tenant_id`, because row-level security checks it on every
+transaction (Q-02). Relations are many-to-one toward the referenced primary key unless marked unique:
+
+| From | To | Cardinality | Why it matters |
+|---|---|---|---|
+| `users`, `vehicles`, `drivers`, `deliveries`, `offers`, `grants`, `obligations`, `disputes`, `audit_events` | `tenants` | many → one | The isolation boundary; a row never belongs to two tenants |
+| `sessions` | `users`, `tenants` | many → one | One session is one login; revocation is deleting rows |
+| `device_credentials` | `vehicles` | many → one, **one active** per vehicle | Partial unique index on `revoked_at IS NULL` (FR-05) |
+| `assignments` | `deliveries`, `vehicles`, `grants` | many → one, **one open** per vehicle and per delivery | The unique partial indexes are what make 100-way assignment races produce one winner (NFR-05) |
+| `offers` | `deliveries`, `tenants` (from/to) | many → one | At most one `OPEN` offer per delivery per invitee |
+| `grants` | `offers` | one → one | `offer_id` unique makes offer acceptance idempotent (FR-25) |
+| `grants` | `deliveries`, `tenants` (grantor/grantee) | many → one | One delivery's permission for one other tenant; no delegation (D-13) |
+| `obligations` | `deliveries`, `tenants` (payer/payee) | many → one | Money is owed between exactly two tenants on one delivery |
+| `obligation_events` | `obligations` | many → one | Append-only; status is the latest event, read through a view (Q-04) |
+| `payment_claims` | `obligations` | many → one | Claim amount must equal the obligation amount (D-31) |
+| `disputes` | `deliveries`, `obligations` (payment class only) | many → one | Delivery disputes never point at an obligation; payment disputes always do |
+| `dispute_consents` | `disputes`, `tenants` | one per party | Both parties consenting to the same decision resolves it (D-08) |
+| `idempotency_keys` | `tenants` | composite PK (tenant, key) | Stored in Postgres so a crash cannot duplicate an effect (Q-03) |
+
+Two relationships are deliberately absent from the drawing: a vehicle has no stored `assigned` status
+(it is derived from open assignments), and an obligation has no stored status column (it is derived
+from its event log).
+
+---
+
 ## Export recipe
 
 1. File → Export as → PNG.

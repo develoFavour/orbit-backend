@@ -8,16 +8,13 @@ import (
 	"net/http"
 	"runtime/debug"
 	"time"
+
+	"github.com/develoFavour/orbit-backend/internal/reqctx"
 )
-
-type ctxKey int
-
-const requestIDKey ctxKey = iota
 
 // RequestID returns the request ID carried in ctx, or "" when there is none.
 func RequestID(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDKey).(string)
-	return id
+	return reqctx.RequestID(ctx)
 }
 
 // withRequestID gives every request a correlation ID. Callers may supply one
@@ -31,7 +28,7 @@ func withRequestID(next http.Handler) http.Handler {
 			id = newRequestID()
 		}
 		w.Header().Set("X-Request-Id", id)
-		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		ctx := reqctx.WithRequestID(r.Context(), id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

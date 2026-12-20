@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/develoFavour/orbit-backend/internal/core/identity"
 )
 
 const serviceName = "orbit-core"
@@ -30,20 +32,35 @@ type BuildInfo struct {
 
 // Server wires HTTP handlers to their dependencies.
 type Server struct {
-	logger *slog.Logger
-	db     Pinger
-	build  BuildInfo
+	logger   *slog.Logger
+	db       Pinger
+	build    BuildInfo
+	identity *identity.Service
+}
+
+// Option configures optional Core subsystems.
+type Option func(*Server)
+
+// WithIdentity mounts the Phase 2 identity and tenancy routes.
+func WithIdentity(svc *identity.Service) Option {
+	return func(s *Server) { s.identity = svc }
 }
 
 // NewServer creates the Core HTTP server.
-func NewServer(logger *slog.Logger, db Pinger, build BuildInfo) *Server {
+func NewServer(logger *slog.Logger, db Pinger, build BuildInfo, opts ...Option) *Server {
 	if build.Version == "" {
 		build.Version = "dev"
 	}
 	if build.Commit == "" {
 		build.Commit = "none"
 	}
-	return &Server{logger: logger, db: db, build: build}
+	s := &Server{logger: logger, db: db, build: build}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // Handler returns the full HTTP handler, middleware included.
@@ -55,6 +72,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("/readyz", methodNotAllowed("GET, HEAD"))
+	if s.identity != nil {
+		s.identity.Register(mux)
+	}
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("/", s.handleNotFound)
 

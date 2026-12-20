@@ -49,6 +49,12 @@ type Config struct {
 	// Aiven's free PostgreSQL allows 20 connections in total, and the demo
 	// container runs several services (ADR-0003), so the default stays at 10.
 	DBMaxConns int32
+
+	// BootstrapAdminEmail and BootstrapAdminPassword, when both set, create the
+	// first platform administrator at startup if that email does not exist yet.
+	// They are never logged. Leaving them empty is valid (e.g. tests).
+	BootstrapAdminEmail    string
+	BootstrapAdminPassword string
 }
 
 // Load reads configuration from the process environment.
@@ -112,7 +118,18 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		cfg.DBMaxConns = int32(n)
 	}
 
+	cfg.BootstrapAdminEmail = strings.TrimSpace(lookupOr(lookup, "ORBIT_BOOTSTRAP_ADMIN_EMAIL"))
+	cfg.BootstrapAdminPassword = lookupOr(lookup, "ORBIT_BOOTSTRAP_ADMIN_PASSWORD")
+	if (cfg.BootstrapAdminEmail == "") != (cfg.BootstrapAdminPassword == "") {
+		return Config{}, fmt.Errorf("ORBIT_BOOTSTRAP_ADMIN_EMAIL and ORBIT_BOOTSTRAP_ADMIN_PASSWORD must be set together")
+	}
+
 	return cfg, nil
+}
+
+func lookupOr(lookup func(string) (string, bool), key string) string {
+	v, _ := lookup(key)
+	return v
 }
 
 func parseLevel(s string) (slog.Level, error) {

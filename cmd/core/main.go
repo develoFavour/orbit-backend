@@ -17,6 +17,8 @@ import (
 
 	"github.com/develoFavour/orbit-backend/internal/config"
 	"github.com/develoFavour/orbit-backend/internal/core"
+	"github.com/develoFavour/orbit-backend/internal/core/auth"
+	"github.com/develoFavour/orbit-backend/internal/core/identity"
 	"github.com/develoFavour/orbit-backend/internal/logging"
 	"github.com/develoFavour/orbit-backend/internal/postgres"
 	"github.com/develoFavour/orbit-backend/migrations"
@@ -67,7 +69,20 @@ func run() error {
 		logger.Info("migrations up to date", "applied_now", len(applied))
 	}
 
-	server := core.NewServer(logger, pool, core.BuildInfo{Version: version, Commit: commit})
+	if cfg.BootstrapAdminEmail != "" {
+		created, err := identity.BootstrapPlatformAdmin(ctx, pool, cfg.BootstrapAdminEmail, cfg.BootstrapAdminPassword)
+		if err != nil {
+			return fmt.Errorf("bootstrap platform administrator: %w", err)
+		}
+		if created {
+			logger.Info("bootstrapped platform administrator", "email", cfg.BootstrapAdminEmail)
+		}
+	}
+
+	authSvc := &auth.Service{Pool: pool}
+	identitySvc := identity.NewService(pool, authSvc)
+	server := core.NewServer(logger, pool, core.BuildInfo{Version: version, Commit: commit},
+		core.WithIdentity(identitySvc))
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           server.Handler(),

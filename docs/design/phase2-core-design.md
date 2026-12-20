@@ -144,7 +144,8 @@ Conventions used below:
 
 | Method | Path | Who | Purpose | UC/FR |
 |---|---|---|---|---|
-| POST | `/v1/auth/login` | anyone with a tenant account | email + password → bearer token | FR-02 |
+| POST | `/v1/auth/login` | anyone with a tenant account | tenant slug + email + password → bearer token | FR-02 |
+| POST | `/v1/auth/activate` | anyone holding an activation secret | set the first tenant admin's password, activate, return bearer token | UC-01, FR-02 |
 | POST | `/v1/auth/logout` | any user | revoke the presented token | UC-18 support |
 | GET | `/v1/me` | any user | caller's tenant, user id, role | FR-02, FR-03 |
 
@@ -152,6 +153,7 @@ Conventions used below:
 
 | Method | Path | Who | Purpose | UC/FR |
 |---|---|---|---|---|
+| POST | `/v1/platform/auth/login` | platform admin | email + password → bearer token (separate from tenant login) | FR-02, FR-04 |
 | POST | `/v1/platform/tenants` | platform admin | onboard tenant + first `tenant_admin`; returns a one-time activation secret | UC-01 |
 | GET | `/v1/platform/tenants` | platform admin | list tenants with status and metadata only | FR-04 |
 | POST | `/v1/platform/tenants/{tenantID}/suspend` | platform admin | suspend: revoke all sessions, grants and credentials immediately | UC-18 |
@@ -236,6 +238,7 @@ platform-level rows (`tenants`, `platform_admins`, `platform_audit`) do not.
 -- A company. The isolation boundary.
 CREATE TABLE core.tenants (
     id          uuid PRIMARY KEY,
+    slug        text NOT NULL,             -- URL-safe handle; unique on lower(slug)
     name        text NOT NULL,
     country     char(2) NOT NULL,          -- ISO 3166-1 alpha-2
     currency    char(3) NOT NULL,          -- ISO 4217; 'NGN' in v1 (D-15)
@@ -249,10 +252,12 @@ CREATE TABLE core.users (
     id            uuid PRIMARY KEY,
     tenant_id     uuid NOT NULL REFERENCES core.tenants(id),
     email         text NOT NULL,
-    password_hash text NOT NULL,           -- argon2id
+    password_hash text NOT NULL DEFAULT '', -- empty until an invited user activates
     role          text NOT NULL CHECK (role IN ('tenant_admin','dispatcher','read_only')),
     status        text NOT NULL DEFAULT 'active'
-                  CHECK (status IN ('active','deactivated')),
+                  CHECK (status IN ('invited','active','deactivated')),
+    activation_token_hash bytea,            -- SHA-256 of the one-time onboarding secret
+    activation_expires_at timestamptz,      -- 72 h
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, lower(email))       -- same email may exist in two tenants
 );
@@ -269,7 +274,33 @@ CREATE TABLE core.sessions (
     revoked_at  timestamptz
 );
 CREATE INDEX sessions_by_user ON core.sessions (user_id) WHERE revoked_at IS NULL;
+
+CREATE TABLE core.platform_admins (
+    id            uuid PRIMARY KEY,
+    email         text NOT NULL,           -- unique on lower(email)
+    password_hash text NOT NULL,           -- argon2id
+    status        text NOT NULL DEFAULT 'active'
+                  CHECK (status IN ('active','deactivated')),
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- Platform sessions are separate from tenant sessions: a platform admin has no tenant.
+CREATE TABLE core.platform_sessions (
+    token_hash        bytea PRIMARY KEY,
+    platform_admin_id uuid NOT NULL REFERENCES core.platform_admins(id) ON DELETE CASCADE,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    last_seen_at      timestamptz NOT NULL DEFAULT now(),
+    expires_at        timestamptz NOT NULL,
+    revoked_at        timestamptz
+);
 ```
+
+Onboarding creates the first `tenant_admin` with status `invited` and no password, and returns
+a one-time activation secret (only its SHA-256 hash is stored). `POST /v1/auth/activate` consumes
+that secret, sets the password, activates the account and opens a session. Platform administrators
+sign in through their own login route; their sessions live in `platform_sessions` and never name a
+tenant. **Implemented in migration `0002_identity.sql` (M1)**: every tenant-owned query also filters
+`tenant_id` explicitly, because RLS is a second wall, not the only one.
 
 **Why a session table instead of a JWT** — decided in **ADR-0004**: the session row is the authority,
 because suspension (UC-18), logout-everywhere and role changes must take effect on the next request,
@@ -733,7 +764,7 @@ internal/
   core/
     server.go                # routing, middleware (exists)
     auth/                    # login, sessions, password hashing, tenant context
-    tenancy/                 # tenants, users, roles, suspension
+    identity/                # tenants, users, roles, suspension, onboarding
     fleet/                   # vehicles, drivers, device credentials
     delivery/                # delivery lifecycle, timeline, cancellation, acceptance
     dispatch/                # assignments (the concurrency core)
