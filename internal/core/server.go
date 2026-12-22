@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/develoFavour/orbit-backend/internal/core/delivery"
 	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
 )
@@ -33,11 +34,12 @@ type BuildInfo struct {
 
 // Server wires HTTP handlers to their dependencies.
 type Server struct {
-	logger   *slog.Logger
-	db       Pinger
-	build    BuildInfo
-	identity *identity.Service
-	fleet    *fleet.Service
+	logger     *slog.Logger
+	db         Pinger
+	build      BuildInfo
+	identity   *identity.Service
+	fleet      *fleet.Service
+	deliveries *delivery.Service
 }
 
 // Option configures optional Core subsystems.
@@ -51,6 +53,11 @@ func WithIdentity(svc *identity.Service) Option {
 // WithFleet mounts the Phase 2 fleet routes (vehicles, drivers, credentials).
 func WithFleet(svc *fleet.Service) Option {
 	return func(s *Server) { s.fleet = svc }
+}
+
+// WithDeliveries mounts the Phase 2 delivery and assignment routes.
+func WithDeliveries(svc *delivery.Service) Option {
+	return func(s *Server) { s.deliveries = svc }
 }
 
 // NewServer creates the Core HTTP server.
@@ -84,6 +91,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.fleet != nil {
 		s.fleet.Register(mux)
+	}
+	if s.deliveries != nil {
+		s.deliveries.Register(mux)
 	}
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("/", s.handleNotFound)

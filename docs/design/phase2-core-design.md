@@ -177,10 +177,10 @@ Conventions used below:
 
 **Implemented in migration `0003_fleet.sql` (M2):** vehicles, drivers and device credentials with
 RLS policies (no platform-admin bypass, per FR-04). `vehicle.assigned` is derived in the read model,
-never stored; until M3's assignments table exists no assignment can be open, so it is `false` and
-`effective_status` equals `op_status`. M3 replaces that one placeholder with the open-assignment
-query. Device credentials are hashed at rest and one active credential per vehicle is enforced by a
-partial unique index; suspension revokes active credentials in the same transaction as sessions.
+never stored. Since M3 it is computed from an open row in `core.assignments`, so an assigned vehicle
+reports `effective_status = "assigned"` until that row is released. Device credentials are hashed at
+rest and one active credential per vehicle is enforced by a partial unique index; suspension revokes
+active credentials in the same transaction as sessions.
 
 ### 4.4 Deliveries
 
@@ -195,6 +195,16 @@ partial unique index; suspension revokes active credentials in the same transact
 | POST | `/v1/deliveries/{deliveryID}/cancel` | dispatcher (A) | cancel, withdraw offers, cancel obligation, maybe fee | UC-17, FR-12, D-27, D-28 |
 | POST | `/v1/deliveries/{deliveryID}/accept` | dispatcher (A) | accept early → `COMPLETED`, final | UC-19, FR-42 |
 | POST | `/v1/deliveries/{deliveryID}/pod` | dispatcher (B) | proof of delivery; obligation → `DUE` | UC-11, D-07, D-11 |
+
+**Implemented in migration `0004_deliveries.sql` (M3):** delivery create/list/read/timeline and
+exclusive assign/release. `core.assignments` is history, not a column on the delivery: release sets
+`released_at`, and reassignment releases the old row and inserts the new one in one transaction. Two
+partial unique indexes make PostgreSQL the arbiter, so a unique violation maps to
+`409 VEHICLE_ALREADY_ASSIGNED` (or `409 DELIVERY_ALREADY_ASSIGNED`). Cancel, accept and POD remain
+later slices; assignment refuses deliveries that are already `CANCELLED`, `DELIVERED` or `COMPLETED`.
+`GET /v1/deliveries` accepts `status`, `window_from`, `window_to` (a delivery matches when its window
+overlaps the requested range), `limit` (1-100) and an opaque `cursor`; the response is
+`{ "deliveries": [...], "next_cursor": "..." }`.
 
 ### 4.5 Offers, grants, cross-tenant access
 
@@ -401,6 +411,13 @@ CREATE UNIQUE INDEX assignments_one_open_per_delivery
 `tenant_id` on an assignment is the tenant that owns the **vehicle**, not the delivery. That is what
 makes the cancellation-fee rule checkable: "did B commit a truck?" is `EXISTS (assignment where
 delivery = d and grant_id is not null and released_at is null)`.
+
+**Implemented in migration `0004_deliveries.sql` (M3):** both tables, RLS with no platform-admin
+bypass, the two partial unique indexes above, a composite FK from `(vehicle_id, tenant_id)` to
+`core.vehicles`, and indexes for tenant listing and delivery history. Assignment create locks the
+delivery row, checks the vehicle belongs to the caller's tenant and is `available`, then lets the
+insert decide the race. Release returns the delivery to `OPEN` and keeps the row as history. Timeline
+rows are the existing `core.audit_events` rows with `subject_type = 'delivery'`.
 
 ### 5.4 Offers and grants
 
@@ -744,8 +761,9 @@ accepted offer returns the existing grant (200), and confirming an already settl
 
 Post-validation, the key is claimed and the stored response written in the same transaction as the
 effect; replay returns the same JSON value (the `jsonb` column may reorder object keys). User
-creation, user updates, suspension and fleet mutations are wired in M1/M2; later milestones wire
-their domain mutations as they land. **One-time-secret exception:** routes whose response contains a
+creation, user updates, suspension and fleet mutations are wired in M1/M2; delivery creation and
+assignment create/release are wired in M3; later milestones wire their domain mutations as they land.
+**One-time-secret exception:** routes whose response contains a
 one-time secret or session token — login, activation, platform login, platform onboarding and
 device-credential issuance — refuse a supplied key with `400 IDEMPOTENCY_NOT_SUPPORTED`, because
 storing that response would persist plaintext secrets or tokens, defeating hash-only storage.
@@ -819,6 +837,11 @@ restatement in your own words, not a green test run.
 
 M3 and M6 are the two milestones worth demonstrating live: they are where the design either holds or
 does not.
+
+**Status 2026-12-21:** M3 is implemented on `feature/deliveries-and-assignments`, stacked on the
+unmerged `feature/fleet-management` branch. The 100-way concurrency test runs against real
+PostgreSQL and yields exactly 1 × 201 and 99 × 409. The M3 explain-back drill ("Why does a unique
+index beat `SELECT` then `INSERT`?") is pending, as is the M2 drill.
 
 ---
 

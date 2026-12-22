@@ -1044,7 +1044,846 @@
       ]
     },
     {
-      "name": "08 - Sign out and suspension",
+      "name": "08 - Deliveries and assignments",
+      "item": [
+        {
+          "name": "Return vehicle to available",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"op_status\": \"available\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/vehicles/{{vehicleId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "vehicles",
+                "{{vehicleId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Helper: earlier fleet requests may leave the vehicle in maintenance. Assignment requires op_status available. Tenant admin only."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('vehicle is available', () => pm.expect(pm.response.json().vehicle.op_status).to.eql('available'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create delivery",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pickup_address\": \"12 Allen Avenue, Ikeja, Lagos\",\n  \"dropoff_address\": \"4 Adeola Odeku Street, Victoria Island, Lagos\",\n  \"window_start\": \"{{deliveryWindowStart}}\",\n  \"window_end\": \"{{deliveryWindowEnd}}\",\n  \"consignee_name\": \"Chidi Okafor\",\n  \"consignee_phone\": \"+2348012345678\",\n  \"declared_value_minor\": 2500000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Dispatcher creates an OPEN delivery owned by the tenant. The pre-request script sets a window 24 h from now. Saves deliveryId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const start = new Date(Date.now() + 24 * 60 * 60 * 1000);",
+                  "const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('deliveryWindowStart', start.toISOString());",
+                  "pm.environment.set('deliveryWindowEnd', end.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('delivery is OPEN', () => pm.expect(data.delivery.status).to.eql('OPEN'));",
+                  "pm.test('currency defaults to NGN', () => pm.expect(data.delivery.currency).to.eql('NGN'));",
+                  "pm.test('no assignment yet', () => pm.expect(data.delivery.current_assignment).to.eql(null));",
+                  "if (data.delivery) { pm.environment.set('deliveryId', data.delivery.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create second delivery",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pickup_address\": \"1 Marina Road, Lagos Island, Lagos\",\n  \"dropoff_address\": \"20 Awolowo Road, Ikoyi, Lagos\",\n  \"window_start\": \"{{deliveryWindowStart}}\",\n  \"window_end\": \"{{deliveryWindowEnd}}\",\n  \"consignee_name\": \"Ngozi Eze\",\n  \"consignee_phone\": \"+2348098765432\",\n  \"declared_value_minor\": 2500000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Second OPEN delivery, used to prove that one vehicle cannot be assigned twice. Saves secondDeliveryId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const start = new Date(Date.now() + 24 * 60 * 60 * 1000);",
+                  "const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('deliveryWindowStart', start.toISOString());",
+                  "pm.environment.set('deliveryWindowEnd', end.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('delivery is OPEN', () => pm.expect(data.delivery.status).to.eql('OPEN'));",
+                  "if (data.delivery) { pm.environment.set('secondDeliveryId', data.delivery.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant admin tries to create delivery (forbidden)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pickup_address\": \"Forbidden pickup\",\n  \"dropoff_address\": \"Forbidden dropoff\",\n  \"window_start\": \"{{deliveryWindowStart}}\",\n  \"window_end\": \"{{deliveryWindowEnd}}\",\n  \"consignee_name\": \"Forbidden consignee\",\n  \"consignee_phone\": \"08000000000\",\n  \"declared_value_minor\": 2500000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Delivery creation is a dispatcher action. Expected: 403 FORBIDDEN, no delivery written."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('code is FORBIDDEN', () => pm.expect(pm.response.json().error.code).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Any tenant user can list deliveries in their own tenant. The newest first page should include the delivery just created."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('delivery is listed', () => pm.expect(data.deliveries.some(d => d.id === pm.environment.get('deliveryId'))).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Read one delivery. Before assignment it is OPEN and current_assignment is null."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().delivery;",
+                  "pm.test('same delivery', () => pm.expect(d.id).to.eql(pm.environment.get('deliveryId')));",
+                  "pm.test('status is OPEN', () => pm.expect(d.status).to.eql('OPEN'));",
+                  "pm.test('no current assignment', () => pm.expect(d.current_assignment).to.eql(null));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assign vehicle to delivery",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{vehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}",
+                "assignments"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Dispatcher assigns the vehicle exclusively. The database partial unique index decides the winner. Saves assignmentId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('same delivery', () => pm.expect(a.delivery_id).to.eql(pm.environment.get('deliveryId')));",
+                  "pm.test('same vehicle', () => pm.expect(a.vehicle_id).to.eql(pm.environment.get('vehicleId')));",
+                  "pm.test('assignment is open', () => pm.expect(a.released_at === undefined || a.released_at === null).to.eql(true));",
+                  "if (a) { pm.environment.set('assignmentId', a.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assign same vehicle to second delivery (conflict)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{vehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{secondDeliveryId}}/assignments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{secondDeliveryId}}",
+                "assignments"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The vehicle already has an open assignment, so this must fail cleanly with 409 VEHICLE_ALREADY_ASSIGNED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 409', () => pm.response.to.have.status(409));",
+                  "pm.test('code is VEHICLE_ALREADY_ASSIGNED', () => pm.expect(pm.response.json().error.code).to.eql('VEHICLE_ALREADY_ASSIGNED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get vehicle after assignment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/vehicles/{{vehicleId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "vehicles",
+                "{{vehicleId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "assigned is derived from the open assignment, not stored as a second fact."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const v = pm.response.json().vehicle;",
+                  "pm.test('assigned is true', () => pm.expect(v.assigned).to.eql(true));",
+                  "pm.test('effective status is assigned', () => pm.expect(v.effective_status).to.eql('assigned'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register second vehicle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plate\": \"{{secondVehiclePlate}}\",\n  \"kind\": \"van\",\n  \"capacity_kg\": 800\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/vehicles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "vehicles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant admin registers a second vehicle for the reassignment check. Saves secondVehicleId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const plate = 'LAG2-' + Date.now().toString(36).slice(-6).toUpperCase();",
+                  "pm.environment.set('secondVehiclePlate', plate);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "if (data.vehicle) { pm.environment.set('secondVehicleId', data.vehicle.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reassign delivery to second vehicle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{secondVehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}",
+                "assignments"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Reassignment releases the old assignment and inserts the new one in one transaction. History is preserved. Saves the new assignmentId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('new vehicle is current', () => pm.expect(a.vehicle_id).to.eql(pm.environment.get('secondVehicleId')));",
+                  "if (a) { pm.environment.set('assignmentId', a.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery after reassignment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The delivery is ASSIGNED to the second vehicle, and both assignment rows are present with the first one released."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().delivery;",
+                  "pm.test('delivery is ASSIGNED', () => pm.expect(d.status).to.eql('ASSIGNED'));",
+                  "pm.test('second vehicle is current', () => pm.expect(d.current_assignment.vehicle_id).to.eql(pm.environment.get('secondVehicleId')));",
+                  "pm.test('history has two rows', () => pm.expect(d.assignments.length).to.eql(2));",
+                  "pm.test('first row is released', () => pm.expect(d.assignments[0].released_at).to.not.eql(null));",
+                  "pm.test('second row is open', () => pm.expect(d.assignments[1].released_at === undefined || d.assignments[1].released_at === null).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Release assignment",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments/{{assignmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}",
+                "assignments",
+                "{{assignmentId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Dispatcher releases the current assignment; the row stays as history and the delivery returns to OPEN."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('assignment is released', () => pm.expect(a.released_at === undefined || a.released_at === null).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery after release",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Release returns the delivery to OPEN and clears current_assignment, but keeps both history rows."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().delivery;",
+                  "pm.test('delivery is OPEN', () => pm.expect(d.status).to.eql('OPEN'));",
+                  "pm.test('effective status is OPEN', () => pm.expect(d.effective_status).to.eql('OPEN'));",
+                  "pm.test('no current assignment', () => pm.expect(d.current_assignment).to.eql(null));",
+                  "pm.test('history keeps two rows', () => pm.expect(d.assignments.length).to.eql(2));",
+                  "pm.test('all history rows are released', () => pm.expect(d.assignments.every(a => a.released_at !== null && a.released_at !== undefined)).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery timeline",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/timeline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "deliveries",
+                "{{deliveryId}}",
+                "timeline"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The timeline is a query over the append-only audit log, not a second history table."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const events = pm.response.json().events;",
+                  "const actions = events.map(e => e.action);",
+                  "pm.test('created is recorded', () => pm.expect(actions).to.include('delivery.created'));",
+                  "pm.test('assignment is recorded', () => pm.expect(actions).to.include('delivery.assigned'));",
+                  "pm.test('reassignment is recorded', () => pm.expect(actions).to.include('delivery.reassigned'));",
+                  "pm.test('release is recorded', () => pm.expect(actions).to.include('delivery.released'));",
+                  "pm.test('last action is release', () => pm.expect(actions[actions.length - 1]).to.eql('delivery.released'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "09 - Sign out and suspension",
       "item": [
         {
           "name": "Tenant logout",

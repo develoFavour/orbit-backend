@@ -2,10 +2,9 @@
 // milestone M2; docs/design/phase2-core-design.md §4.3, §5.2).
 //
 // The operator-set state is stored (available, offline, maintenance). The
-// derived "assigned" state is not: it comes from an open assignment. Until the
-// assignments table arrives in M3 no open assignment can exist, so the read
-// model reports assigned=false and effective_status == op_status; M3 replaces
-// that one query with the assignment join.
+// derived "assigned" state is not: it comes from whether an open assignment
+// exists in core.assignments (M3). An assigned vehicle reports
+// effective_status "assigned" until its assignment is released.
 package fleet
 
 import (
@@ -136,7 +135,7 @@ func (s *Service) CreateVehicle(ctx context.Context, actor auth.Principal, in Cr
 		if err != nil {
 			return err
 		}
-		out.Assigned = false
+		out.Assigned = false // a vehicle created in this transaction has no assignment yet
 		out.EffectiveStatus = out.OpStatus
 
 		if err := audit.Write(ctx, tx, audit.Event{
@@ -167,20 +166,25 @@ func (s *Service) ListVehicles(ctx context.Context, actor auth.Principal) ([]Veh
 	vehicles := make([]Vehicle, 0)
 	err := store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id::text, plate, kind, capacity_kg, op_status, created_at
-			  FROM core.vehicles
-			 WHERE tenant_id = $1
-			 ORDER BY created_at, id`, actor.TenantID)
+			SELECT v.id::text, v.plate, v.kind, v.capacity_kg, v.op_status, v.created_at,
+			       EXISTS (
+			           SELECT 1 FROM core.assignments a
+			            WHERE a.tenant_id = v.tenant_id
+			              AND a.vehicle_id = v.id
+			              AND a.released_at IS NULL
+			       )
+			  FROM core.vehicles v
+			 WHERE v.tenant_id = $1
+			 ORDER BY v.created_at, v.id`, actor.TenantID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var v Vehicle
-			if err := rows.Scan(&v.ID, &v.Plate, &v.Kind, &v.CapacityKg, &v.OpStatus, &v.CreatedAt); err != nil {
+			if err := rows.Scan(&v.ID, &v.Plate, &v.Kind, &v.CapacityKg, &v.OpStatus, &v.CreatedAt, &v.Assigned); err != nil {
 				return err
 			}
-			v.Assigned = false // M3: derive from an open assignment.
 			v.EffectiveStatus = effectiveStatus(v)
 			vehicles = append(vehicles, v)
 		}
@@ -203,17 +207,22 @@ func (s *Service) GetVehicle(ctx context.Context, actor auth.Principal, vehicleI
 	var out Vehicle
 	err := store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-			SELECT id::text, plate, kind, capacity_kg, op_status, created_at
-			  FROM core.vehicles
-			 WHERE tenant_id = $1 AND id = $2`, actor.TenantID, vehicleID,
-		).Scan(&out.ID, &out.Plate, &out.Kind, &out.CapacityKg, &out.OpStatus, &out.CreatedAt)
+			SELECT v.id::text, v.plate, v.kind, v.capacity_kg, v.op_status, v.created_at,
+			       EXISTS (
+			           SELECT 1 FROM core.assignments a
+			            WHERE a.tenant_id = v.tenant_id
+			              AND a.vehicle_id = v.id
+			              AND a.released_at IS NULL
+			       )
+			  FROM core.vehicles v
+			 WHERE v.tenant_id = $1 AND v.id = $2`, actor.TenantID, vehicleID,
+		).Scan(&out.ID, &out.Plate, &out.Kind, &out.CapacityKg, &out.OpStatus, &out.CreatedAt, &out.Assigned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.E(http.StatusNotFound, "VEHICLE_NOT_FOUND", "vehicle not found")
 		}
 		if err != nil {
 			return err
 		}
-		out.Assigned = false // M3: derive from an open assignment.
 		out.EffectiveStatus = effectiveStatus(out)
 		return nil
 	})
@@ -271,7 +280,14 @@ func (s *Service) UpdateVehicle(ctx context.Context, actor auth.Principal, vehic
 			return err
 		}
 		out.OpStatus = status
-		out.Assigned = false
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+			    SELECT 1 FROM core.assignments a
+			     WHERE a.tenant_id = $1 AND a.vehicle_id = $2 AND a.released_at IS NULL
+			)`, actor.TenantID, vehicleID,
+		).Scan(&out.Assigned); err != nil {
+			return err
+		}
 		out.EffectiveStatus = effectiveStatus(out)
 
 		if err := audit.Write(ctx, tx, audit.Event{

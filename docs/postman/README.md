@@ -55,15 +55,22 @@ The requests are ordered and use scripts to save ids and tokens into the environ
    - **List tenant users**, **Change user role**, and the helper **Reactivate or change role back to dispatcher**.
 5. **04 - Fleet: vehicles** — register (saves `vehicleId`), list, get, update status.
 6. **05 - Fleet: device credentials** — issue (secret shown once), revoke.
-7. **06 - Fleet: drivers** — register (attaches to the current vehicle, saves `driverId`), list.
-8. **07 - Role checks (dispatcher)** — logs in the dispatcher, proves read access works and that creating a vehicle returns `403 FORBIDDEN`.
-9. **08 - Sign out and suspension** — logout revokes the tenant token; suspend revokes all tenant sessions and device credentials and blocks login. Run suspension last.
+7. **06 - Fleet: drivers** - register (attaches to the current vehicle, saves `driverId`), list.
+8. **07 - Role checks (dispatcher)** - logs in the dispatcher, proves read access works and that creating a vehicle returns `403 FORBIDDEN`.
+9. **08 - Deliveries and assignments**
+   - **Return vehicle to available** resets the vehicle after the fleet folder left it in maintenance.
+   - **Create delivery** and **Create second delivery** run as the dispatcher and save `deliveryId` and `secondDeliveryId`.
+   - **Assign vehicle to delivery** saves `assignmentId`; **Get vehicle after assignment** shows `assigned: true` derived from the open assignment.
+   - **Assign same vehicle to second delivery** proves the conflict is `409 VEHICLE_ALREADY_ASSIGNED`.
+   - **Register second vehicle** and **Reassign delivery to second vehicle** show reassignment with the old row preserved as history.
+   - **Release assignment** returns the delivery to `OPEN`; **Get delivery after release** shows the history intact; **Delivery timeline** shows `delivery.created`, `delivery.assigned`, `delivery.reassigned` and `delivery.released`.
+10. **09 - Sign out and suspension** - logout revokes the tenant token; suspend revokes all tenant sessions and device credentials and blocks login. Run suspension last.
 
 You can also use the Collection Runner to run the whole collection in order. Each request has small tests that show pass/fail in the Postman response pane.
 
 ## Trying idempotency by hand
 
-Create vehicle, create driver, create user, update vehicle, update user, and suspend accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide.
+Create vehicle, create driver, create user, update vehicle, update user, suspend, create delivery, and create/release an assignment accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide.
 
 To see replay:
 
@@ -86,4 +93,4 @@ Then start the server again and repeat the flow.
 
 ## Current branch note
 
-The identity, login, user-management, and platform endpoints are already on `main`. The fleet endpoints (vehicles, drivers, device credentials) are committed on `feature/fleet-management` and work when you run the server from that branch. The public Render demo will not have the fleet routes until that branch is merged and deployed; if you point Postman at the demo, change `baseUrl` and the platform credentials in the environment to the demo's values.
+The identity, login, user-management, and platform endpoints are already on `main`. The fleet endpoints (vehicles, drivers, device credentials) are committed on `feature/fleet-management`. Deliveries and assignments are committed on `feature/deliveries-and-assignments`, which is stacked on the fleet branch, so run the server from that branch to see the delivery folder work. Neither branch is merged yet: both are waiting for their explain-back checks. The public Render demo will not have these routes until they are merged and deployed; if you point Postman at the demo, change `baseUrl` and the platform credentials in the environment to the demo's values.
