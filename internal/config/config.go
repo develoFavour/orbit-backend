@@ -57,8 +57,12 @@ type Config struct {
 	BootstrapAdminPassword string
 }
 
-// Load reads configuration from the process environment.
+// Load reads configuration from the process environment, after loading a
+// local .env file if one sits in the current working directory.
 func Load() (Config, error) {
+	if err := LoadDotEnv(); err != nil {
+		return Config{}, fmt.Errorf("load .env: %w", err)
+	}
 	return load(os.LookupEnv)
 }
 

@@ -7,7 +7,7 @@ help:
 	@echo "make test              unit tests (no database needed)"
 	@echo "make test-integration  all tests incl. PostgreSQL tests (needs ORBIT_TEST_DATABASE_URL)"
 	@echo "make build             build bin/orbit-core"
-	@echo "make run               run Core locally (reads env; see .env.example)"
+	@echo "make run               run Core locally (loads .env if present; see .env.example)"
 	@echo "make demo              run the demo composition locally (cmd/orbit-demo)"
 	@echo "make demo-image        build the demo container image orbit-demo"
 	@echo "make compose-up        start local PostgreSQL"

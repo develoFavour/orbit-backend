@@ -19,9 +19,10 @@ From the repository root in PowerShell:
 # PostgreSQL container (already running is fine)
 docker compose -f deploy/compose.yaml up -d --wait
 
-$env:ORBIT_DATABASE_URL = 'postgres://orbit:orbit@localhost:54320/orbit?sslmode=disable'
-$env:ORBIT_BOOTSTRAP_ADMIN_EMAIL = 'platform@orbit.test'
-$env:ORBIT_BOOTSTRAP_ADMIN_PASSWORD = 'platform-password-1234'
+# First time only: create your local config file, then add the bootstrap admin values
+# (see .env.example). The service loads .env automatically.
+Copy-Item .env.example .env
+
 go run ./cmd/core
 ```
 

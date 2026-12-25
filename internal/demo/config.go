@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/develoFavour/orbit-backend/internal/config"
 )
 
 const (
@@ -67,8 +69,12 @@ type Config struct {
 	ShutdownTimeout    time.Duration
 }
 
-// LoadConfig reads the demo configuration from the process environment.
+// LoadConfig reads the demo configuration from the process environment, after
+// loading a local .env file if one sits in the current working directory.
 func LoadConfig() (Config, error) {
+	if err := config.LoadDotEnv(); err != nil {
+		return Config{}, fmt.Errorf("load .env: %w", err)
+	}
 	return loadConfig(os.LookupEnv)
 }
 

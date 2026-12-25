@@ -51,21 +51,30 @@ You need Go 1.27+ and Docker with Compose.
    The container listens on host port **54320**, not 5432: the laptop also runs a native
    PostgreSQL service on 5432. Inside the Compose network the port is still 5432.
 
-2. Point the Core service at that database. Copy `.env.example` for the list of variables. The
-   service reads the process environment only — it does not load `.env` by itself.
+2. Point the Core service at that database. Copy `.env.example` to `.env` and adjust it to
+   taste. The service loads `.env` from the current directory at startup; a variable already
+   set in the real environment wins over the file, and a missing `.env` is fine (that is how
+   containers and hosted deployments run).
 
    PowerShell:
 
    ```powershell
-   $env:ORBIT_DATABASE_URL = 'postgres://orbit:orbit@localhost:54320/orbit?sslmode=disable'
+   Copy-Item .env.example .env   # once; then edit .env to add the bootstrap admin if you want one
    go run ./cmd/core
    ```
 
    Bash:
 
    ```sh
-   ORBIT_DATABASE_URL='postgres://orbit:orbit@localhost:54320/orbit?sslmode=disable' \
-     go run ./cmd/core
+   cp -n .env.example .env
+   go run ./cmd/core
+   ```
+
+   To override a single variable for one run without editing `.env` (PowerShell shown):
+
+   ```powershell
+   $env:ORBIT_HTTP_ADDR = ':8081'
+   go run ./cmd/core
    ```
 
    On boot the Core service connects to PostgreSQL, applies any pending SQL migrations from
