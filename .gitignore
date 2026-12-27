@@ -21,6 +21,10 @@ go.work.sum
 *.pem
 *.key
 
+# Postman's workspace/YAML sync format (the single JSON exports in docs/postman are the source of truth)
+.postman/
+postman/
+
 # Local runtime data and logs
 /data/
 /tmp/

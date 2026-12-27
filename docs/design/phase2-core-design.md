@@ -838,10 +838,12 @@ restatement in your own words, not a green test run.
 M3 and M6 are the two milestones worth demonstrating live: they are where the design either holds or
 does not.
 
-**Status 2026-12-21:** M3 is implemented on `feature/deliveries-and-assignments`, stacked on the
-unmerged `feature/fleet-management` branch. The 100-way concurrency test runs against real
-PostgreSQL and yields exactly 1 × 201 and 99 × 409. The M3 explain-back drill ("Why does a unique
-index beat `SELECT` then `INSERT`?") is pending, as is the M2 drill.
+**Status 2026-12-27:** M2 and M3 are merged to `main` at `397aab9` (branch
+`feature/deliveries-and-assignments`, stacked on the fleet work, fast-forwarded at the user's
+instruction). The 100-way concurrency test runs against real PostgreSQL and yields exactly 1 × 201
+and 99 × 409. The explain-back drills remain open (not passed): M2 ("Why is `assigned` derived from
+an open assignment rather than stored?") and M3 ("Why does a unique index beat `SELECT` then
+`INSERT`?").
 
 ---
 

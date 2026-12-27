@@ -94,4 +94,9 @@ Then start the server again and repeat the flow.
 
 ## Current branch note
 
-The identity, login, user-management, and platform endpoints are already on `main`. The fleet endpoints (vehicles, drivers, device credentials) are committed on `feature/fleet-management`. Deliveries and assignments are committed on `feature/deliveries-and-assignments`, which is stacked on the fleet branch, so run the server from that branch to see the delivery folder work. Neither branch is merged yet: both are waiting for their explain-back checks. The public Render demo will not have these routes until they are merged and deployed; if you point Postman at the demo, change `baseUrl` and the platform credentials in the environment to the demo's values.
+All ten folders are on `main` as of `397aab9` (identity, users, platform admin, vehicles, device
+credentials, drivers, role checks, deliveries/assignments, and sign-out/suspension), so running the
+server from `main` gives you the complete collection. The public Render demo auto-deploys `main`; if
+you point Postman at the demo, change `baseUrl` and the platform credentials in the environment to
+the demo's values. The fleet and delivery explain-back drills are still open; merging did not mark
+them passed.

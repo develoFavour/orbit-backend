@@ -127,20 +127,20 @@ argon2id passwords, opaque bearer sessions (12 h sliding, role read live), one-t
 for the first tenant admin, platform login/onboard/suspend/audit, tenant user management, explicit
 `tenant_id` filters plus RLS tests, bootstrap platform admin from env. **M1 explain-back drill
 passed 2026-12-20.**
-**M2 (fleet) implemented on `feature/fleet-management`, explain-back pending:** migration
+**M2 (fleet) merged to `main` at `397aab9`, explain-back pending:** migration
 `0003_fleet.sql` (vehicles, drivers, device credentials, RLS with no platform bypass, plate unique
 per tenant case-insensitively, one active credential per vehicle), fleet endpoints, derived vehicle
 state, `Idempotency-Key` wired for vehicle/driver/user/suspend mutations and explicitly refused on
 one-time-secret routes, suspension revokes credentials.
-**M3 (deliveries and assignments) implemented on `feature/deliveries-and-assignments` (stacked on the
-fleet branch), explain-back pending:** migration `0004_deliveries.sql` (deliveries, assignment
+**M3 (deliveries and assignments) merged to `main` at `397aab9`, explain-back pending:** migration `0004_deliveries.sql` (deliveries, assignment
 history, two partial unique indexes, RLS with no platform bypass), delivery create/list/read/timeline,
 exclusive assign/release with reassignment history, fleet `assigned` and `effective_status` now
 derived from an open assignment, `Idempotency-Key` on delivery create and assignment create/release,
 and a real 100-way concurrency test (exactly 1 × 201, 99 × 409). The Postman collection includes the
-new folder.
-Next: answer the M2 gate ("Why is `assigned` derived and not stored?") and the M3 gate ("Why does a
-unique index beat `SELECT` then `INSERT`?") before merging the fleet branch and this branch.
+new folder. Local runs now load `.env` automatically (real environment variables still win). Merged
+at the user's instruction while the explain-back gates remain open (not passed):
+- M2 gate: "Why is `assigned` derived and not stored?"
+- M3 gate: "Why does a unique index beat `SELECT` then `INSERT`?"
 
 No open design questions (the explain-back gaps are recorded above as deferred, not passed).
 Phase 0 and Phase 1 are closed; Phase 2 design precedes Phase 2 code.
