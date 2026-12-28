@@ -994,8 +994,9 @@ and 99 × 409. The explain-back drills remain open (not passed): M2 ("Why is `as
 an open assignment rather than stored?") and M3 ("Why does a unique index beat `SELECT` then
 `INSERT`?").
 
-**Status 2026-12-28:** M4 (collaboration) is implemented on branch `feature/offers-and-grants`
-(not yet merged): migration `0005_collaboration.sql`, `internal/core/collab` (offers, grants,
+**Status 2026-12-28:** M4 (collaboration) was merged to `main` by fast-forward at `3244484`
+(originally developed on `feature/offers-and-grants`): migration `0005_collaboration.sql`,
+`internal/core/collab` (offers, grants,
 `/v1/shared/deliveries/{deliveryID}`), grant-aware assignment paths and suspension grant revocation.
 Integration tests cover offer lifecycle, accept and accept-vs-withdraw races, allow-list projection,
 revocation/expiry/terminal state, assignment and revoke races, suspension and non-superuser RLS.
@@ -1004,8 +1005,8 @@ its own authorization rule and response contract; deny-by-default means the proj
 and exposes only explicitly allow-listed fields, so new delivery fields stay hidden unless
 deliberately added (`declared_value_minor` is excluded by default).
 
-**Status 2026-12-28:** self-service onboarding is implemented on branch
-`feature/self-service-onboarding` (stacked on the unmerged collaboration branch): migration
+**Status 2026-12-28:** self-service onboarding was merged to `main` by fast-forward at `3244484`
+(developed on `feature/self-service-onboarding`, stacked on the collaboration branch): migration
 `0006_self_service_onboarding.sql`, `internal/mail` (Brevo + dev log mailer), `internal/ratelimit`
 (per-IP fixed window), onboarding routes in `internal/core/identity`, `TENANT_PENDING_VERIFICATION`
 login handling, and hourly cleanup wired in `cmd/core`. Integration tests cover the full signup →

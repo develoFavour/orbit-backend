@@ -112,13 +112,12 @@ Then start the server again and repeat the flow.
 
 ## Current branch note
 
-Folders 00-08 and 10 are on `main` as of `1e69565` (identity, users, platform admin, vehicles, device
-credentials, drivers, role checks, deliveries/assignments, and sign-out/suspension). Folder 09
-(collaboration: offers, grants and the shared projection) is on branch `feature/offers-and-grants`
-and not yet merged. Folder 02b (self-service onboarding) is on branch
-`feature/self-service-onboarding`, stacked on the collaboration branch; running the server from that
-branch gives you all twelve folders. The public Render demo auto-deploys `main`; if you point
-Postman at the demo, change `baseUrl` and the platform credentials in the environment to the demo's
-values, and note that the demo does not yet have folder 09 or 02b. The fleet, delivery and
-onboarding explain-back drills are still open (collaboration passed 2026-12-28); merging did not
-mark the open drills passed.
+All twelve folders (00-08, 10, plus 09 collaboration and 02b self-service onboarding) are on
+`main` as of 2026-12-28, merged by fast-forward at `3244484` (identity, users, platform admin,
+vehicles, device credentials, drivers, role checks, deliveries/assignments, sign-out/suspension,
+offers/grants/shared projection, and self-service onboarding). The public Render demo
+auto-deploys `main`; once this merge is pushed it will have all twelve folders. If you point
+Postman at the demo before that, change `baseUrl` and the platform credentials in the environment
+to the demo's values and expect folder 09 and 02b to be missing. The M2 fleet and M3 delivery
+explain-back drills are still open; M4 and M4b passed 2026-12-28, and merging did not mark the
+open drills passed.
