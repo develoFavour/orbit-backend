@@ -5,6 +5,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -19,6 +20,8 @@ import (
 	"github.com/develoFavour/orbit-backend/internal/core/idem"
 	"github.com/develoFavour/orbit-backend/internal/core/store"
 	"github.com/develoFavour/orbit-backend/internal/httpx"
+	orbitmail "github.com/develoFavour/orbit-backend/internal/mail"
+	"github.com/develoFavour/orbit-backend/internal/ratelimit"
 	"github.com/develoFavour/orbit-backend/internal/reqctx"
 )
 
@@ -30,11 +33,94 @@ type Service struct {
 	Pool *pgxpool.Pool
 	Auth *auth.Service
 	Now  func() time.Time
+
+	// Self-service onboarding collaborators. Zero values are safe defaults;
+	// production wires Mailer from config and tests inject a fake.
+	Mailer        orbitmail.Mailer
+	AppURL        string
+	TermsVersion  string
+	SignupLimiter *ratelimit.Limiter
+	VerifyLimiter *ratelimit.Limiter
+	ResendLimiter *ratelimit.Limiter
+	Logger        *slog.Logger
+}
+
+// ServiceOption configures optional identity dependencies.
+type ServiceOption func(*Service)
+
+// WithMailer sets the outbound email adapter used by self-service signup.
+func WithMailer(m orbitmail.Mailer) ServiceOption {
+	return func(s *Service) { s.Mailer = m }
+}
+
+// WithAppURL sets the public frontend base URL used to build email links.
+func WithAppURL(u string) ServiceOption {
+	return func(s *Service) { s.AppURL = strings.TrimRight(strings.TrimSpace(u), "/") }
+}
+
+// WithTermsVersion sets the terms version recorded on self-service signup.
+func WithTermsVersion(v string) ServiceOption {
+	return func(s *Service) {
+		if v = strings.TrimSpace(v); v != "" {
+			s.TermsVersion = v
+		}
+	}
+}
+
+// WithSignupLimiter sets the per-IP limiter for public signup.
+func WithSignupLimiter(l *ratelimit.Limiter) ServiceOption {
+	return func(s *Service) { s.SignupLimiter = l }
+}
+
+// WithVerifyLimiter sets the per-IP limiter for email verification.
+func WithVerifyLimiter(l *ratelimit.Limiter) ServiceOption {
+	return func(s *Service) { s.VerifyLimiter = l }
+}
+
+// WithResendLimiter sets the per-IP limiter for resending verification email.
+func WithResendLimiter(l *ratelimit.Limiter) ServiceOption {
+	return func(s *Service) { s.ResendLimiter = l }
+}
+
+// WithLogger sets the logger used for background failures.
+func WithLogger(l *slog.Logger) ServiceOption {
+	return func(s *Service) {
+		if l != nil {
+			s.Logger = l
+		}
+	}
 }
 
 // NewService wires an identity service.
-func NewService(pool *pgxpool.Pool, authSvc *auth.Service) *Service {
-	return &Service{Pool: pool, Auth: authSvc, Now: time.Now}
+func NewService(pool *pgxpool.Pool, authSvc *auth.Service, opts ...ServiceOption) *Service {
+	s := &Service{
+		Pool:         pool,
+		Auth:         authSvc,
+		Now:          time.Now,
+		AppURL:       "http://localhost:3000",
+		TermsVersion: "v1",
+		Logger:       slog.Default(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Service) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
 }
 
 // Tenant is the public view of a tenant.
@@ -54,6 +140,7 @@ type User struct {
 	ID        string    `json:"id"`
 	TenantID  string    `json:"tenant_id,omitempty"`
 	Email     string    `json:"email"`
+	FullName  string    `json:"full_name,omitempty"`
 	Role      string    `json:"role"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
@@ -148,9 +235,9 @@ func (s *Service) OnboardTenant(ctx context.Context, actor auth.Principal, in On
 			INSERT INTO core.users
 			    (tenant_id, email, password_hash, role, status, activation_token_hash, activation_expires_at)
 			VALUES ($1, $2, '', 'tenant_admin', 'invited', $3, $4)
-			RETURNING id::text, tenant_id::text, email, role, status, created_at`,
+			RETURNING id::text, tenant_id::text, email, full_name, role, status, created_at`,
 			res.Tenant.ID, email, secretHash, now.Add(auth.ActivationTTL),
-		).Scan(&res.Admin.ID, &res.Admin.TenantID, &res.Admin.Email, &res.Admin.Role,
+		).Scan(&res.Admin.ID, &res.Admin.TenantID, &res.Admin.Email, &res.Admin.FullName, &res.Admin.Role,
 			&res.Admin.Status, &res.Admin.CreatedAt)
 		if err != nil {
 			return err
@@ -241,10 +328,12 @@ func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenan
 			return nil
 		}
 		var slug string
+		// Pending self-service signups can be suspended too, so a platform
+		// administrator can stop an abusive pending workspace before it verifies.
 		err := tx.QueryRow(ctx, `
 			UPDATE core.tenants
 			   SET status = 'suspended', suspended_at = now()
-			 WHERE id = $1 AND status = 'active'
+			 WHERE id = $1 AND status <> 'suspended'
 			RETURNING slug`, tenantID,
 		).Scan(&slug)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -369,9 +458,9 @@ func (s *Service) CreateUser(ctx context.Context, actor auth.Principal, emailIn,
 		err := tx.QueryRow(ctx, `
 			INSERT INTO core.users (tenant_id, email, password_hash, role)
 			VALUES ($1, $2, $3, $4)
-			RETURNING id::text, tenant_id::text, email, role, status, created_at`,
+			RETURNING id::text, tenant_id::text, email, full_name, role, status, created_at`,
 			actor.TenantID, email, hash, role,
-		).Scan(&user.ID, &user.TenantID, &user.Email, &user.Role, &user.Status, &user.CreatedAt)
+		).Scan(&user.ID, &user.TenantID, &user.Email, &user.FullName, &user.Role, &user.Status, &user.CreatedAt)
 		if isUniqueViolation(err) {
 			return httpx.E(409, "EMAIL_TAKEN", "a user with this email already exists in the tenant")
 		}
@@ -406,7 +495,7 @@ func (s *Service) ListUsers(ctx context.Context, actor auth.Principal) ([]User, 
 	users := make([]User, 0)
 	err := store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id::text, tenant_id::text, email, role, status, created_at
+			SELECT id::text, tenant_id::text, email, full_name, role, status, created_at
 			  FROM core.users
 			 WHERE tenant_id = $1
 			 ORDER BY created_at, id`, actor.TenantID)
@@ -416,7 +505,7 @@ func (s *Service) ListUsers(ctx context.Context, actor auth.Principal) ([]User, 
 		defer rows.Close()
 		for rows.Next() {
 			var u User
-			if err := rows.Scan(&u.ID, &u.TenantID, &u.Email, &u.Role, &u.Status, &u.CreatedAt); err != nil {
+			if err := rows.Scan(&u.ID, &u.TenantID, &u.Email, &u.FullName, &u.Role, &u.Status, &u.CreatedAt); err != nil {
 				return err
 			}
 			users = append(users, u)
@@ -463,11 +552,11 @@ func (s *Service) UpdateUser(ctx context.Context, actor auth.Principal, targetID
 			return nil
 		}
 		err := tx.QueryRow(ctx, `
-			SELECT id::text, tenant_id::text, email, role, status, created_at
+			SELECT id::text, tenant_id::text, email, full_name, role, status, created_at
 			  FROM core.users
 			 WHERE id = $1 AND tenant_id = $2
 			   FOR UPDATE`, targetID, actor.TenantID,
-		).Scan(&out.ID, &out.TenantID, &out.Email, &out.Role, &out.Status, &out.CreatedAt)
+		).Scan(&out.ID, &out.TenantID, &out.Email, &out.FullName, &out.Role, &out.Status, &out.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.E(404, "USER_NOT_FOUND", "user not found")
 		}

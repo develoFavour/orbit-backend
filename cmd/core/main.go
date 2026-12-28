@@ -23,7 +23,9 @@ import (
 	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
 	"github.com/develoFavour/orbit-backend/internal/logging"
+	"github.com/develoFavour/orbit-backend/internal/mail"
 	"github.com/develoFavour/orbit-backend/internal/postgres"
+	"github.com/develoFavour/orbit-backend/internal/ratelimit"
 	"github.com/develoFavour/orbit-backend/migrations"
 )
 
@@ -82,8 +84,25 @@ func run() error {
 		}
 	}
 
+	var mailer mail.Mailer
+	if cfg.BrevoAPIKey != "" {
+		mailer = mail.NewBrevo(cfg.BrevoAPIKey, cfg.EmailFromAddress, cfg.EmailFromName, nil)
+		logger.Info("transactional email through Brevo", "from_address", cfg.EmailFromAddress)
+	} else {
+		mailer = &mail.LogMailer{Logger: logger}
+		logger.Warn("ORBIT_BREVO_API_KEY is not set; verification emails are logged, not sent")
+	}
+
 	authSvc := &auth.Service{Pool: pool}
-	identitySvc := identity.NewService(pool, authSvc)
+	identitySvc := identity.NewService(pool, authSvc,
+		identity.WithMailer(mailer),
+		identity.WithAppURL(cfg.AppURL),
+		identity.WithTermsVersion(cfg.TermsVersion),
+		identity.WithLogger(logger),
+		identity.WithSignupLimiter(ratelimit.New(5, 10*time.Minute)),
+		identity.WithVerifyLimiter(ratelimit.New(30, time.Minute)),
+		identity.WithResendLimiter(ratelimit.New(5, 15*time.Minute)),
+	)
 	fleetSvc := fleet.NewService(pool, authSvc)
 	deliverySvc := delivery.NewService(pool, authSvc)
 	collabSvc := collab.NewService(pool, authSvc)
@@ -100,6 +119,28 @@ func run() error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+
+	// Expire abandoned unverified signups hourly (and once at startup) so
+	// their slugs become available again. The sweep is best effort; a
+	// failure is logged and retried on the next tick.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			n, err := identitySvc.ExpirePendingSignups(ctx)
+			switch {
+			case err != nil && ctx.Err() == nil:
+				logger.Warn("pending signup cleanup failed", "error", err.Error())
+			case n > 0:
+				logger.Info("expired pending signups", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 
 	errCh := make(chan error, 1)
 	go func() {

@@ -357,6 +357,331 @@
       ]
     },
     {
+      "name": "02b - Self-service onboarding",
+      "item": [
+        {
+          "name": "Sign up a company (pending verification)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{onboardingEmail}}\",\n  \"password\": \"{{onboardingPassword}}\",\n  \"company_name\": \"{{onboardingCompanyName}}\",\n  \"country\": \"NG\",\n  \"accept_terms\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding/signup",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding", "signup"]
+            },
+            "description": "Public self-service signup. Creates a pending_verification workspace and invited first admin, then sends a single-use verification email. The token is never returned in the response; in local development (no ORBIT_BREVO_API_KEY) the verification link is written to the server log. The workspace slug is generated from the company name. Saves tenantSlug, tenantId and adminEmail; signing in after verification saves adminId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const suffix = Date.now().toString(36);",
+                  "pm.environment.set('onboardingCompanyName', 'Progressive Logistics ' + suffix);",
+                  "pm.environment.set('onboardingEmail', 'founder-' + suffix + '@example.test');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('workspace is pending verification', () => pm.expect(data.tenant.status).to.eql('pending_verification'));",
+                  "pm.test('response never leaks a token', () => { pm.expect(data.token).to.be.undefined; pm.expect(data.verification_token).to.be.undefined; });",
+                  "if (data.tenant) { pm.environment.set('tenantId', data.tenant.id); pm.environment.set('tenantSlug', data.tenant.slug); }",
+                  "pm.environment.set('adminEmail', pm.environment.get('onboardingEmail'));",
+                  "pm.environment.set('adminPassword', pm.environment.get('onboardingPassword'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resend verification email (generic 202)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_slug\": \"{{tenantSlug}}\",\n  \"email\": \"{{onboardingEmail}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding/resend-verification",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding", "resend-verification"]
+            },
+            "description": "Always returns 202 with a generic message for a valid request, whether or not the workspace/email matches a pending signup. A resend inside the 60 s cooldown (the signup email just went out) is accepted but sends nothing; after the cooldown it issues a new token and invalidates the previous one. There is a cap of 5 verification emails per user per 24 hours."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 202', () => pm.response.to.have.status(202));",
+                  "pm.test('message is generic', () => pm.expect(pm.response.json().message).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify email (activate workspace)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{onboardingToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding/verify-email",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding", "verify-email"]
+            },
+            "description": "Paste the token from the verification email (or from the server log in development) into the onboardingToken environment variable, then send this. Consumes the single-use token, activates the tenant and first admin. It does not open a session; run the next request to sign in. Expired, reused or superseded tokens return 400 INVALID_VERIFICATION."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('workspace is active', () => pm.expect(data.tenant.status).to.eql('active'));",
+                  "pm.test('no session token returned', () => pm.expect(data.token).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign in first admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_slug\": \"{{tenantSlug}}\",\n  \"email\": \"{{onboardingEmail}}\",\n  \"password\": \"{{onboardingPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "auth", "login"]
+            },
+            "description": "Normal tenant login now works. Before verification this returns 403 TENANT_PENDING_VERIFICATION. Saves tenantToken."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "if (data.token) { pm.environment.set('tenantToken', data.token); }",
+                  "if (data.principal) { pm.environment.set('adminId', data.principal.user_id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get onboarding state and checklist",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Returns the company profile, profile_complete, and the derived getting-started checklist (add vehicle, add driver, invite team member, create delivery). Nothing in the checklist is stored; each done flag is computed from the tenant's rows."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('profile starts incomplete', () => pm.expect(data.profile_complete).to.eql(false));",
+                  "pm.test('checklist has four derived steps', () => pm.expect(data.checklist.length).to.eql(4));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update onboarding profile (step 1: admin name)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"{{onboardingFullName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding", "profile"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Progressive profile update, tenant-admin only. Omitted fields stay unchanged; empty legal_name or fleet_size_band clears those optional fields. This first step saves the admin's full name; the profile is still incomplete."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('name saved', () => pm.expect(data.profile.full_name).to.eql(pm.environment.get('onboardingFullName')));",
+                  "pm.test('still incomplete', () => pm.expect(data.profile_complete).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Complete onboarding profile (idempotent)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix to a constant and resend the same body to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_type\": \"{{onboardingCompanyType}}\",\n  \"business_phone\": \"{{onboardingBusinessPhone}}\",\n  \"city\": \"{{onboardingCity}}\",\n  \"state\": \"{{onboardingState}}\",\n  \"timezone\": \"{{onboardingTimezone}}\",\n  \"legal_name\": \"{{onboardingLegalName}}\",\n  \"fleet_size_band\": \"{{onboardingFleetSizeBand}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/onboarding/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "onboarding", "profile"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Fills the remaining required profile fields plus the optional legal name and fleet size band. Timezone must be a valid IANA zone (prefilled Africa/Lagos). Response reports profile_complete: true and the derived checklist."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('profile complete', () => pm.expect(data.profile_complete).to.eql(true));",
+                  "pm.test('checklist has four items', () => pm.expect(data.checklist.length).to.eql(4));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "03 - Tenant users and roles",
       "item": [
         {
@@ -1072,14 +1397,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/vehicles/{{vehicleId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "vehicles",
-                "{{vehicleId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "vehicles", "{{vehicleId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1132,13 +1451,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries"]
             },
             "auth": {
               "type": "bearer",
@@ -1207,13 +1521,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries"]
             },
             "auth": {
               "type": "bearer",
@@ -1275,13 +1584,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries"]
             },
             "auth": {
               "type": "bearer",
@@ -1315,13 +1619,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries"]
             },
             "auth": {
               "type": "bearer",
@@ -1356,14 +1655,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1419,15 +1712,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}",
-                "assignments"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments"]
             },
             "auth": {
               "type": "bearer",
@@ -1479,15 +1765,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{secondDeliveryId}}/assignments",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{secondDeliveryId}}",
-                "assignments"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{secondDeliveryId}}", "assignments"]
             },
             "auth": {
               "type": "bearer",
@@ -1521,14 +1800,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/vehicles/{{vehicleId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "vehicles",
-                "{{vehicleId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "vehicles", "{{vehicleId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1583,13 +1856,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/vehicles",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "vehicles"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "vehicles"]
             },
             "auth": {
               "type": "bearer",
@@ -1653,15 +1921,8 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}",
-                "assignments"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments"]
             },
             "auth": {
               "type": "bearer",
@@ -1697,14 +1958,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1749,16 +2004,8 @@
             ],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments/{{assignmentId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}",
-                "assignments",
-                "{{assignmentId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments", "{{assignmentId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1793,14 +2040,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}"]
             },
             "auth": {
               "type": "bearer",
@@ -1839,15 +2080,8 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/timeline",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "deliveries",
-                "{{deliveryId}}",
-                "timeline"
-              ]
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "timeline"]
             },
             "auth": {
               "type": "bearer",
@@ -1882,7 +2116,7 @@
         }
       ]
     },
-{
+    {
       "name": "09 - Collaboration: offers, grants, shared delivery",
       "item": [
         {

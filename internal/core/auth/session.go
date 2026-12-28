@@ -95,6 +95,9 @@ func (s *Service) LoginUser(ctx context.Context, tenantSlug, email, password str
 		// Invited users have no password yet; still spend argon time so the
 		// response time does not reveal the account state.
 		_, _ = VerifyPassword(dummyHash, password)
+		if tenantStatus == "pending_verification" {
+			return "", Principal{}, tenantAccessError(tenantStatus)
+		}
 		if userStatus == "invited" {
 			return "", Principal{}, httpx.E(http.StatusForbidden, "USER_NOT_ACTIVATED",
 				"the account has not been activated yet")
@@ -105,16 +108,19 @@ func (s *Service) LoginUser(ctx context.Context, tenantSlug, email, password str
 	if verr != nil || !verified {
 		return "", Principal{}, invalidCredentials()
 	}
+	if tenantStatus != "active" {
+		return "", Principal{}, tenantAccessError(tenantStatus)
+	}
 	switch userStatus {
 	case "active":
 	case "invited":
+		if tenantStatus == "pending_verification" {
+			return "", Principal{}, tenantAccessError(tenantStatus)
+		}
 		return "", Principal{}, httpx.E(http.StatusForbidden, "USER_NOT_ACTIVATED",
 			"the account has not been activated yet")
 	default:
 		return "", Principal{}, httpx.E(http.StatusForbidden, "USER_DEACTIVATED", "user is deactivated")
-	}
-	if tenantStatus != "active" {
-		return "", Principal{}, httpx.E(http.StatusForbidden, "TENANT_SUSPENDED", "tenant is suspended")
 	}
 
 	now := s.now()
@@ -142,6 +148,14 @@ func (s *Service) LoginUser(ctx context.Context, tenantSlug, email, password str
 
 func invalidCredentials() error {
 	return httpx.E(http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid tenant, email or password")
+}
+
+func tenantAccessError(status string) error {
+	if status == "pending_verification" {
+		return httpx.E(http.StatusForbidden, "TENANT_PENDING_VERIFICATION",
+			"verify your email before signing in")
+	}
+	return httpx.E(http.StatusForbidden, "TENANT_SUSPENDED", "tenant is suspended")
 }
 
 func insertUserSession(ctx context.Context, tx pgx.Tx, userID, tenantID string, now time.Time) (string, []byte, error) {
@@ -192,7 +206,7 @@ func (s *Service) ActivateUser(ctx context.Context, tenantSlug, email, secret, p
 		return "", Principal{}, err
 	}
 	if tenantStatus != "active" {
-		return "", Principal{}, httpx.E(http.StatusForbidden, "TENANT_SUSPENDED", "tenant is suspended")
+		return "", Principal{}, tenantAccessError(tenantStatus)
 	}
 
 	now := s.now()
@@ -353,11 +367,11 @@ func (s *Service) Resolve(ctx context.Context, token string) (Principal, error) 
 		).Scan(&p.UserID, &p.TenantID, &p.Email, &p.Role, &userStatus, &tenantStatus, &p.TenantSlug, &expires)
 
 		if err == nil {
+			if tenantStatus != "active" {
+				return tenantAccessError(tenantStatus)
+			}
 			if userStatus != "active" {
 				return httpx.E(http.StatusForbidden, "USER_DEACTIVATED", "user is deactivated")
-			}
-			if tenantStatus != "active" {
-				return httpx.E(http.StatusForbidden, "TENANT_SUSPENDED", "tenant is suspended")
 			}
 			p.Kind = KindUser
 			p.TokenHash = tokenHash

@@ -1,12 +1,15 @@
 package identity
 
 import (
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/develoFavour/orbit-backend/internal/core/auth"
 	"github.com/develoFavour/orbit-backend/internal/core/idem"
 	"github.com/develoFavour/orbit-backend/internal/httpx"
+	"github.com/develoFavour/orbit-backend/internal/ratelimit"
 )
 
 // Register mounts the M1 identity routes on the Core mux.
@@ -15,9 +18,18 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/activate", s.handleActivate)
 	mux.HandleFunc("POST /v1/platform/auth/login", s.handlePlatformLogin)
 
+	// Self-service onboarding: signup, email verification and resend are
+	// public and rate limited by client IP. Profile and checklist require a
+	// signed-in tenant user.
+	mux.HandleFunc("POST /v1/onboarding/signup", s.handleSignup)
+	mux.HandleFunc("POST /v1/onboarding/verify-email", s.handleVerifyEmail)
+	mux.HandleFunc("POST /v1/onboarding/resend-verification", s.handleResendVerification)
+
 	authd := s.Auth.Authenticate
 	mux.Handle("POST /v1/auth/logout", authd(http.HandlerFunc(s.handleLogout)))
 	mux.Handle("GET /v1/me", authd(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /v1/onboarding", authd(http.HandlerFunc(s.handleGetOnboarding)))
+	mux.Handle("PATCH /v1/onboarding/profile", authd(http.HandlerFunc(s.handleUpdateOnboardingProfile)))
 	mux.Handle("POST /v1/platform/tenants", authd(http.HandlerFunc(s.handleOnboard)))
 	mux.Handle("GET /v1/platform/tenants", authd(http.HandlerFunc(s.handleListTenants)))
 	mux.Handle("POST /v1/platform/tenants/{tenantID}/suspend", authd(http.HandlerFunc(s.handleSuspendTenant)))
@@ -152,6 +164,144 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.FromContext(r.Context())
 	httpx.Write(w, http.StatusOK, map[string]any{"principal": viewOf(p)})
+}
+
+func (s *Service) handleSignup(w http.ResponseWriter, r *http.Request) {
+	if !allowPublic(w, r, s.SignupLimiter) {
+		return
+	}
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
+	var in SignupInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	res, err := s.Signup(r.Context(), in)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	httpx.Write(w, http.StatusCreated, res)
+}
+
+func (s *Service) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	if !allowPublic(w, r, s.VerifyLimiter) {
+		return
+	}
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	res, err := s.VerifyEmail(r.Context(), in.Token)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	httpx.Write(w, http.StatusOK, res)
+}
+
+func (s *Service) handleResendVerification(w http.ResponseWriter, r *http.Request) {
+	if !allowPublic(w, r, s.ResendLimiter) {
+		return
+	}
+	if rejectIdempotencyKey(w, r) {
+		return
+	}
+	var in ResendInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	if err := s.ResendVerification(r.Context(), in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	httpx.Write(w, http.StatusAccepted, map[string]string{
+		"message": "If the workspace and email match a pending signup, a new verification email is on its way.",
+	})
+}
+
+func (s *Service) handleGetOnboarding(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "missing bearer token")
+		return
+	}
+	view, err := s.GetOnboarding(r.Context(), p)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	httpx.Write(w, http.StatusOK, view)
+}
+
+func (s *Service) handleUpdateOnboardingProfile(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "missing bearer token")
+		return
+	}
+	rec, err := idem.FromRequest(r, http.StatusOK)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	var in UpdateProfileInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	view, err := s.UpdateOnboardingProfile(r.Context(), p, in, rec)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rec.Replayed() {
+		rec.WriteReplay(w)
+		return
+	}
+	httpx.Write(w, http.StatusOK, view)
+}
+
+func allowPublic(w http.ResponseWriter, r *http.Request, limiter *ratelimit.Limiter) bool {
+	if limiter == nil {
+		return true
+	}
+	ok, retryAfter := limiter.Allow(clientIP(r))
+	if ok {
+		return true
+	}
+	seconds := int(retryAfter.Seconds())
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	httpx.WriteError(w, r, http.StatusTooManyRequests, "RATE_LIMITED",
+		"too many requests; retry shortly")
+	return false
+}
+
+// clientIP picks the address used for best-effort rate limiting. Behind a
+// reverse proxy the first X-Forwarded-For hop is the client; locally it falls
+// back to RemoteAddr. This limiter is defense in depth, not authentication.
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+			return first
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func (s *Service) handleOnboard(w http.ResponseWriter, r *http.Request) {

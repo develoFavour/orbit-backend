@@ -8,6 +8,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -22,6 +24,9 @@ const (
 	defaultShutdownTimeout = 10 * time.Second
 	defaultDBMaxConns      = int32(10)
 	maxDBMaxConns          = int32(100)
+	defaultAppURL          = "http://localhost:3000"
+	defaultEmailFromName   = "ORBIT"
+	defaultTermsVersion    = "v1"
 )
 
 // Config is the resolved configuration for one service process.
@@ -55,6 +60,20 @@ type Config struct {
 	// They are never logged. Leaving them empty is valid (e.g. tests).
 	BootstrapAdminEmail    string
 	BootstrapAdminPassword string
+
+	// AppURL is the public frontend base URL used to build email links such as
+	// a verification link. It has no trailing slash.
+	AppURL string
+
+	// BrevoAPIKey, EmailFromAddress and EmailFromName configure transactional
+	// email delivery through Brevo. In development an empty API key selects a
+	// log-only mailer; in production all three (plus AppURL) are required.
+	BrevoAPIKey      string
+	EmailFromAddress string
+	EmailFromName    string
+
+	// TermsVersion is recorded when a self-service signup accepts the terms.
+	TermsVersion string
 }
 
 // Load reads configuration from the process environment, after loading a
@@ -128,7 +147,58 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("ORBIT_BOOTSTRAP_ADMIN_EMAIL and ORBIT_BOOTSTRAP_ADMIN_PASSWORD must be set together")
 	}
 
+	cfg.AppURL = strings.TrimSpace(lookupOr(lookup, "ORBIT_APP_URL"))
+	appURLSet := cfg.AppURL != ""
+	if !appURLSet {
+		cfg.AppURL = defaultAppURL
+	}
+	cfg.AppURL = strings.TrimRight(cfg.AppURL, "/")
+	if err := validateAppURL(cfg.AppURL); err != nil {
+		return Config{}, err
+	}
+
+	cfg.BrevoAPIKey = strings.TrimSpace(lookupOr(lookup, "ORBIT_BREVO_API_KEY"))
+	cfg.EmailFromAddress = strings.TrimSpace(lookupOr(lookup, "ORBIT_EMAIL_FROM_ADDRESS"))
+	cfg.EmailFromName = strings.TrimSpace(lookupOr(lookup, "ORBIT_EMAIL_FROM_NAME"))
+	if cfg.EmailFromName == "" {
+		cfg.EmailFromName = defaultEmailFromName
+	}
+	if (cfg.BrevoAPIKey == "") != (cfg.EmailFromAddress == "") {
+		return Config{}, fmt.Errorf("ORBIT_BREVO_API_KEY and ORBIT_EMAIL_FROM_ADDRESS must be set together")
+	}
+	if cfg.EmailFromAddress != "" {
+		addr, err := mail.ParseAddress(cfg.EmailFromAddress)
+		if err != nil || addr.Address != cfg.EmailFromAddress {
+			return Config{}, fmt.Errorf("ORBIT_EMAIL_FROM_ADDRESS must be a plain email address, got %q", cfg.EmailFromAddress)
+		}
+	}
+
+	cfg.TermsVersion = strings.TrimSpace(lookupOr(lookup, "ORBIT_TERMS_VERSION"))
+	if cfg.TermsVersion == "" {
+		cfg.TermsVersion = defaultTermsVersion
+	}
+
+	if cfg.Env == "production" {
+		if cfg.BrevoAPIKey == "" {
+			return Config{}, fmt.Errorf("ORBIT_BREVO_API_KEY is required in production")
+		}
+		if !appURLSet {
+			return Config{}, fmt.Errorf("ORBIT_APP_URL is required in production")
+		}
+	}
+
 	return cfg, nil
+}
+
+func validateAppURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("ORBIT_APP_URL must be an absolute http(s) URL, got %q", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("ORBIT_APP_URL must not contain a query string or fragment, got %q", raw)
+	}
+	return nil
 }
 
 func lookupOr(lookup func(string) (string, bool), key string) string {

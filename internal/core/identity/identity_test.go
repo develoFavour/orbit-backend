@@ -47,12 +47,25 @@ func swapDatabase(t *testing.T, dsn, dbname string) string {
 	return u.String()
 }
 
-// integrationServer creates a brand-new database, applies the real migrations
-// and returns an HTTP handler wired exactly like cmd/core. The database is
-// dropped on cleanup. A dedicated database (not orbit_test) keeps this package
+type testEnv struct {
+	handler http.Handler
+	pool    *pgxpool.Pool
+	auth    *auth.Service
+	svc     *identity.Service
+}
+
+func integrationServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
+	t.Helper()
+	env := newTestEnv(t)
+	return env.handler, env.pool
+}
+
+// newTestEnv creates a brand-new database, applies the real migrations and
+// returns an HTTP handler wired exactly like cmd/core. The database is dropped
+// on cleanup. A dedicated database (not orbit_test) keeps this package
 // independent from the postgres package's migration tests, because `go test
 // ./...` runs packages in parallel.
-func integrationServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
+func newTestEnv(t *testing.T, opts ...identity.ServiceOption) *testEnv {
 	t.Helper()
 	dsn := os.Getenv("ORBIT_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -109,10 +122,10 @@ func integrationServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	}
 
 	authSvc := &auth.Service{Pool: pool}
-	identitySvc := identity.NewService(pool, authSvc)
+	identitySvc := identity.NewService(pool, authSvc, opts...)
 	handler := core.NewServer(testLogger(), pool, core.BuildInfo{Version: "test"},
 		core.WithIdentity(identitySvc)).Handler()
-	return handler, pool
+	return &testEnv{handler: handler, pool: pool, auth: authSvc, svc: identitySvc}
 }
 
 func call(t *testing.T, h http.Handler, method, path, token string, body any, headers map[string]string) *httptest.ResponseRecorder {

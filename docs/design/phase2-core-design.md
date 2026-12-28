@@ -47,7 +47,7 @@ and each one is a design decision with a specific mechanism:
 
 | Area | What ships | Traced to |
 |---|---|---|
-| Identity and tenancy | Tenant onboarding, users, roles, login, tenant context on every request | UC-01, UC-02, FR-01–FR-04, BR-01–BR-03 |
+| Identity and tenancy | Self-service signup + email verification, progressive onboarding profile, users, roles, login, tenant context on every request, assisted back-office onboarding | UC-01, UC-02, UC-20, FR-01–FR-05, FR-43–FR-47, BR-01–BR-03, BR-15–BR-18 |
 | Fleet | Vehicles, drivers, device credentials (issued here, used in Phase 5) | UC-03, FR-05–FR-09 |
 | Deliveries | Create, list, read, timeline, cancel, explicit acceptance | UC-04, UC-17, UC-19, FR-10–FR-16, FR-42 |
 | Collaboration | Offers, grants, revocation, cross-tenant projection | UC-05, UC-06, UC-16, FR-17–FR-21, D-18, D-19 |
@@ -63,10 +63,10 @@ and each one is a design decision with a specific mechanism:
 |---|---|
 | Live positions, SSE fleet view (UC-08–UC-10, FR-26–FR-30) | Phase 5. Needs the broker and the projector (D-34) |
 | Notifications, worker, RabbitMQ, outbox relay | Phase 3 (D-33, D-34) |
-| Redis, rate limiting, read cache | Phase 4 (D-34). Postgres is enough at 200 rps |
+| Redis and shared rate limiting, read cache | Phase 4 (D-34). Postgres is enough at 200 rps. Public onboarding routes have a small in-process fixed-window limiter per client IP; behind several instances each instance counts separately, so this is defense in depth, not a global quota and not an authorization control |
 | Metrics/tracing exporters (FR-40) | Phase 6. Phase 2 keeps structured logs + correlation IDs (FR-41) |
 | File uploads for dispute evidence | No object storage in v1 (§8 limitations) |
-| Password reset by email, MFA | Needs a mail provider; accepted limitation for the demo |
+| Password reset by email, MFA | Still out of scope for v1. Brevo mail is wired only for signup verification; accepted limitation for the demo |
 
 ---
 
@@ -77,6 +77,20 @@ has a decision ID, the ID is given so the doc and the requirements cannot drift 
 
 **Tenant** — one logistics company. It is the isolation boundary: every business row belongs to
 exactly one tenant, and no query crosses that line except through a grant (D-02, BR-01, BR-02).
+A tenant created by self-service signup starts as `pending_verification`; it cannot sign in or use
+any tenant route until its first admin verifies the signup email. A tenant created through the
+platform-admin assisted path starts `active`.
+
+**Verification token** — a random one-time string sent only in the signup email. Only its SHA-256
+hash is stored, in `core.email_verifications`. It expires after 24 h, is consumed by one successful
+verification, and is superseded when a newer token is issued (BR-16).
+
+**Onboarding profile** — the company and admin details collected progressively after verification
+(admin full name, company type, business phone, operating city and state, timezone, optional legal
+name and fleet size band). It is not part of the signup form.
+
+**Getting-started checklist** — four suggested first steps (vehicle, driver, team member, delivery).
+Nothing is stored: each `done` flag is derived live from the tenant's rows (BR-18).
 
 **User** — a human login inside a tenant, with one role: `tenant_admin`, `dispatcher`, `read_only`
 (FR-03). Users never exist outside a tenant.
@@ -145,16 +159,71 @@ Conventions used below:
 | Method | Path | Who | Purpose | UC/FR |
 |---|---|---|---|---|
 | POST | `/v1/auth/login` | anyone with a tenant account | tenant slug + email + password → bearer token | FR-02 |
-| POST | `/v1/auth/activate` | anyone holding an activation secret | set the first tenant admin's password, activate, return bearer token | UC-01, FR-02 |
+| POST | `/v1/auth/activate` | anyone holding an activation secret | set the first tenant admin's password, activate, return bearer token (assisted onboarding) | UC-20, FR-02 |
 | POST | `/v1/auth/logout` | any user | revoke the presented token | UC-18 support |
 | GET | `/v1/me` | any user | caller's tenant, user id, role | FR-02, FR-03 |
+| POST | `/v1/onboarding/signup` | public (rate limited per IP) | minimal signup: work email, password, company name, country, optional slug, terms acceptance → pending tenant + invited admin + verification email (`201`) | UC-01, FR-43 |
+| POST | `/v1/onboarding/verify-email` | public (rate limited per IP) | consume the emailed token in the JSON body → activate tenant + admin (`200`) | UC-01, FR-44 |
+| POST | `/v1/onboarding/resend-verification` | public (rate limited per IP) | reissue a verification email; always `202` for a valid request, never reveals whether the workspace exists | FR-45 |
+| GET | `/v1/onboarding` | signed-in tenant user | onboarding profile, `profile_complete`, and the derived checklist | FR-47 |
+| PATCH | `/v1/onboarding/profile` | tenant admin | progressive profile update; optional `Idempotency-Key` | FR-47 |
+
+**Self-service onboarding (migration `0006_self_service_onboarding.sql`).** Public signup validates
+email, password strength, company name, country (v1 accepts `NG`, currency fixed to `NGN`), optional
+slug and required terms acceptance. A generated slug comes from the company name with numeric
+suffixes on collision; the unique index on `lower(slug)` decides concurrent races and the loser
+retries the next candidate. The tenant is `pending_verification`, the first admin is `invited` with
+the password already hashed and `email_verified_at` null, and the token is stored only as SHA-256.
+`Signup` returns the tenant metadata and a neutral message, never the token: the token exists only
+in the email. Terms acceptance time and version are stored on the tenant. If the mail provider
+fails during signup the transaction rolls back so the slug and email are not left stuck; the caller
+gets `502 EMAIL_SEND_FAILED`.
+
+`POST /v1/onboarding/verify-email` takes `{"token":"..."}` in the body (not a GET query link, so the
+token is not written to access logs or browser history). It hashes the token, finds the pending
+tenant, user and token row, and locks in the order tenant → user → token; the same order is used by
+resend and cleanup, so a sweep cannot delete a workspace while it is being verified. A suspended
+pending tenant returns `403 TENANT_SUSPENDED` without consuming the token. A valid token marks both
+tenant and admin active, sets `verified_at` and `email_verified_at`, marks the token consumed, writes
+`tenant.activated` and `user.email_verified` audit rows, and does **not** open a session: the client
+signs in through the normal login route. Expired, consumed, superseded, malformed or already-active
+tokens all return the same `400 INVALID_VERIFICATION`.
+
+Resend enforces a 60 s per-user cooldown and a cap of 5 verification emails per user per 24 h
+(including the signup email). Each resend supersedes the previous active token and inserts a new
+one; only one active token per user is allowed by a partial unique index. Every valid resend request
+returns `202` with a generic message whether or not the workspace exists, is still pending, or the
+cap/cooldown suppressed sending. Invalid input still returns `400`. If delivery fails, the new token
+is removed and the previous one restored, and the response stays `202` so failures cannot be used to
+enumerate accounts. Signup and resend audit rows for a pending tenant are written with
+`tenant_id` null (platform-level) because the tenant may later be deleted by cleanup and an audit
+row must not block that deletion or vanish with it.
+
+Unverified workspaces untouched for 7 days are removed by an hourly cleanup sweep (also run at
+startup) which deletes the tenant's users, then the pending tenant, writes `tenant.signup_expired`
+platform audit rows, and thereby releases the slug for reuse. Tokens and verification rows cascade
+with the user/tenant. `password` reset and email change are out of scope; the existing assisted
+onboarding path (`POST /v1/platform/tenants`, `POST /v1/auth/activate`) remains for back-office use.
+
+After activation, `GET /v1/onboarding` returns the profile and four derived checklist items:
+`add_vehicle`, `add_driver`, `invite_team_member`, `create_delivery`, each with label, done flag and
+the existing method/path to run. `PATCH /v1/onboarding/profile` is tenant-admin only, partial
+(omitted fields stay unchanged; empty `legal_name` or `fleet_size_band` clears them), records
+`tenant.profile_updated` audit with before/after values, and replays through `Idempotency-Key`.
+Required for `profile_complete`: admin `full_name`, `company_type` (`fleet_operator`,
+`freight_forwarder`, `shipper`, `other`), `business_phone`, `city`, `state`, non-empty `timezone`
+(prefilled `Africa/Lagos`, validated as an IANA zone). Optional: `legal_name`, `fleet_size_band`
+(`1-5`, `6-20`, `21-100`, `100+`). Validation failures use `400` with explicit codes such as
+`INVALID_FULL_NAME`, `INVALID_COMPANY_TYPE`, `INVALID_PHONE`, `INVALID_CITY`, `INVALID_STATE`,
+`INVALID_TIMEZONE`, `INVALID_FLEET_SIZE_BAND`, `INVALID_LEGAL_NAME`; the public routes also return
+`429 RATE_LIMITED` with `Retry-After` when the per-IP limiter trips.
 
 ### 4.2 Platform administration
 
 | Method | Path | Who | Purpose | UC/FR |
 |---|---|---|---|---|
 | POST | `/v1/platform/auth/login` | platform admin | email + password → bearer token (separate from tenant login) | FR-02, FR-04 |
-| POST | `/v1/platform/tenants` | platform admin | onboard tenant + first `tenant_admin`; returns a one-time activation secret | UC-01 |
+| POST | `/v1/platform/tenants` | platform admin | assisted/back-office onboarding: create tenant + first `tenant_admin`; returns a one-time activation secret | UC-20 |
 | GET | `/v1/platform/tenants` | platform admin | list tenants with status and metadata only | FR-04 |
 | POST | `/v1/platform/tenants/{tenantID}/suspend` | platform admin | suspend: revoke all sessions, grants and credentials immediately | UC-18 |
 | GET | `/v1/platform/audit-events` | platform admin | platform-level audit (no business data) | FR-04, NFR-10 |
@@ -279,24 +348,53 @@ CREATE TABLE core.tenants (
     country     char(2) NOT NULL,          -- ISO 3166-1 alpha-2
     currency    char(3) NOT NULL,          -- ISO 4217; 'NGN' in v1 (D-15)
     status      text NOT NULL DEFAULT 'active'
-                CHECK (status IN ('active', 'suspended')),
+                CHECK (status IN ('pending_verification', 'active', 'suspended')),
     created_at  timestamptz NOT NULL DEFAULT now(),
-    suspended_at timestamptz
+    suspended_at timestamptz,
+    -- added by migration 0006 (self-service onboarding)
+    legal_name        text,
+    company_type      text CHECK (company_type IN ('fleet_operator','freight_forwarder','shipper','other')),
+    business_phone    text,
+    city              text,
+    state             text,
+    timezone          text NOT NULL DEFAULT 'Africa/Lagos',
+    fleet_size_band   text CHECK (fleet_size_band IN ('1-5','6-20','21-100','100+')),
+    terms_accepted_at timestamptz,
+    terms_version     text,
+    verified_at       timestamptz
 );
 
 CREATE TABLE core.users (
     id            uuid PRIMARY KEY,
     tenant_id     uuid NOT NULL REFERENCES core.tenants(id),
     email         text NOT NULL,
-    password_hash text NOT NULL DEFAULT '', -- empty until an invited user activates
+    password_hash text NOT NULL DEFAULT '', -- empty until an invited user activates; set at signup for self-service
     role          text NOT NULL CHECK (role IN ('tenant_admin','dispatcher','read_only')),
     status        text NOT NULL DEFAULT 'active'
                   CHECK (status IN ('invited','active','deactivated')),
     activation_token_hash bytea,            -- SHA-256 of the one-time onboarding secret
     activation_expires_at timestamptz,      -- 72 h
     created_at    timestamptz NOT NULL DEFAULT now(),
+    full_name         text NOT NULL DEFAULT '', -- added by 0006
+    email_verified_at timestamptz,              -- added by 0006
     UNIQUE (tenant_id, lower(email))       -- same email may exist in two tenants
 );
+
+-- Self-service signup email verification (migration 0006). Only SHA-256 hashes are stored.
+CREATE TABLE core.email_verifications (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id     uuid NOT NULL REFERENCES core.tenants(id) ON DELETE CASCADE,
+    user_id       uuid NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,
+    token_hash    bytea NOT NULL UNIQUE,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    expires_at    timestamptz NOT NULL,      -- created_at + 24 h
+    consumed_at   timestamptz,
+    superseded_at timestamptz
+);
+-- At most one usable token per user; issuing a new one supersedes the old row.
+CREATE UNIQUE INDEX email_verifications_one_active_per_user
+    ON core.email_verifications (user_id) WHERE consumed_at IS NULL AND superseded_at IS NULL;
+-- RLS: platform admin or own tenant only, like sessions.
 
 -- Bearer tokens (ADR-0004). Only the hash is stored; the plaintext is shown once at login.
 -- Lifetime is 12 h, slid forward on use when less than 6 h remain.
@@ -331,12 +429,15 @@ CREATE TABLE core.platform_sessions (
 );
 ```
 
-Onboarding creates the first `tenant_admin` with status `invited` and no password, and returns
+Assisted onboarding creates the first `tenant_admin` with status `invited` and no password, and returns
 a one-time activation secret (only its SHA-256 hash is stored). `POST /v1/auth/activate` consumes
 that secret, sets the password, activates the account and opens a session. Platform administrators
 sign in through their own login route; their sessions live in `platform_sessions` and never name a
 tenant. **Implemented in migration `0002_identity.sql` (M1)**: every tenant-owned query also filters
-`tenant_id` explicitly, because RLS is a second wall, not the only one.
+`tenant_id` explicitly, because RLS is a second wall, not the only one. **Self-service onboarding is
+implemented in migration `0006_self_service_onboarding.sql`** (§4.1): pending tenants, extra
+profile/terms columns, and `core.email_verifications` with `ON DELETE CASCADE`, one-active-token
+partial unique index and an RLS policy that allows platform admin or the row's own tenant only.
 
 **Why a session table instead of a JWT** — decided in **ADR-0004**: the session row is the authority,
 because suspension (UC-18), logout-everywhere and role changes must take effect on the next request,
@@ -797,11 +898,15 @@ Post-validation, the key is claimed and the stored response written in the same 
 effect; replay returns the same JSON value (the `jsonb` column may reorder object keys). User
 creation, user updates, suspension and fleet mutations are wired in M1/M2; delivery creation and
 assignment create/release are wired in M3; offer create/accept/decline/withdraw and grant revoke are
-wired in M4; later milestones wire their domain mutations as they land.
-**One-time-secret exception:** routes whose response contains a
-one-time secret or session token — login, activation, platform login, platform onboarding and
-device-credential issuance — refuse a supplied key with `400 IDEMPOTENCY_NOT_SUPPORTED`, because
-storing that response would persist plaintext secrets or tokens, defeating hash-only storage.
+wired in M4; onboarding profile update is wired with self-service onboarding; later milestones wire
+their domain mutations as they land.
+**One-time-secret / public-flow exception:** routes whose response contains a
+one-time secret or session token, or that run before a tenant exists — signup, verify-email,
+resend-verification, login, activation, platform login, platform onboarding and device-credential
+issuance — refuse a supplied key with `400 IDEMPOTENCY_NOT_SUPPORTED`, because storing that
+response would persist plaintext secrets, tokens or pre-tenant data in a key table scoped to a
+tenant. Signup is protected by the unique slug and email constraints instead; resend is protected
+by the cooldown, daily cap and one-active-token index.
 Revoking a device credential is naturally idempotent (`204` on repeat).
 
 ### 8.5 Errors
@@ -813,13 +918,21 @@ Revoking a device credential is naturally idempotent (`204` on repeat).
 ```
 
 Codes are stable and documented; messages are for humans and may change. `409` is a real outcome, not
-a failure: the client is expected to re-read and decide.
+a failure: the client is expected to re-read and decide. Onboarding adds `400` validation and
+verification codes (`TERMS_NOT_ACCEPTED`, `INVALID_EMAIL`, `WEAK_PASSWORD`, `INVALID_NAME`,
+`INVALID_COUNTRY`, `INVALID_SLUG`, `INVALID_VERIFICATION`, and the profile codes listed in §4.1),
+`403 TENANT_PENDING_VERIFICATION` / `TENANT_SUSPENDED` on login or verification, `409
+TENANT_SLUG_TAKEN`, `429 RATE_LIMITED` with `Retry-After`, `502 EMAIL_SEND_FAILED` on signup when
+the mail provider is unavailable, and `503 EMAIL_NOT_CONFIGURED` when no mailer is wired.
 
 ### 8.6 Time
 
 All timestamps are `timestamptz`, stored in UTC, serialised as RFC 3339. Business facts that depend on
 the clock (`OVERDUE`, offer expiry, 72 h acceptance, dispute window) are computed from stored
-timestamps at read time (D-09). No cron job decides a business fact in v1.
+timestamps at read time (D-09). No cron job decides a business fact in v1. The self-service cleanup
+sweep is housekeeping, not a business fact: token expiry is already decided from `expires_at` at
+verification time; the hourly sweep only deletes pending workspaces that have been untouched for 7
+days so their slugs can be reused.
 
 ---
 
@@ -867,6 +980,7 @@ restatement in your own words, not a green test run.
 | M2 | Fleet | vehicles, drivers, device credentials, derived vehicle state | Why is `assigned` derived and not stored? |
 | M3 | Deliveries and assignments | create/list/read/timeline, assign/release, 100-way concurrency test | Why does a unique index beat `SELECT` then `INSERT`? |
 | M4 | Collaboration | offers, accept/decline/withdraw, grants, revoke, `/shared` projection | Why is the grant projection a separate route? What does "deny by default" mean here? |
+| M4b | Self-service onboarding | signup, hashed single-use email verification, resend/cooldown/cap, progressive profile, derived checklist, pending-signup cleanup | Why must a signup workspace stay unusable until the single-use hashed token is consumed? Why does resend invalidate the old token and never reveal whether an account exists? |
 | M5 | Fulfilment and money | POD, obligation log + view, claims, payee confirmation, derived overdue | Why is obligation status replayed instead of stored? Why is a fee born `DUE`? |
 | M6 | Cancellation, disputes, docs | cancel + fee + offer withdrawal, disputes + bilateral consent, README/API docs | Walk the cancel-vs-accept race and say which lock decides it |
 
@@ -889,6 +1003,19 @@ The M4 explain-back drill passed 2026-12-28: `/v1/shared/...` is a separate rout
 its own authorization rule and response contract; deny-by-default means the projection starts empty
 and exposes only explicitly allow-listed fields, so new delivery fields stay hidden unless
 deliberately added (`declared_value_minor` is excluded by default).
+
+**Status 2026-12-28:** self-service onboarding is implemented on branch
+`feature/self-service-onboarding` (stacked on the unmerged collaboration branch): migration
+`0006_self_service_onboarding.sql`, `internal/mail` (Brevo + dev log mailer), `internal/ratelimit`
+(per-IP fixed window), onboarding routes in `internal/core/identity`, `TENANT_PENDING_VERIFICATION`
+login handling, and hourly cleanup wired in `cmd/core`. Integration tests cover the full signup →
+email → verify → login → profile → checklist lifecycle, slug generation and concurrent races,
+resend cooldown/daily cap/invalidation/mail-failure recovery, cleanup releasing slugs, edge rate
+limits, suspension and non-superuser RLS on `email_verifications`. **M4b explain-back drill pending
+(not passed):** why a self-service workspace stays unusable until its single-use hashed token is
+consumed; why resend supersedes the old token and must not reveal whether an account exists.
+Real Brevo delivery will be tested together once the `ORBIT_BREVO_*` environment values are
+provided.
 
 ---
 

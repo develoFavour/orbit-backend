@@ -58,8 +58,8 @@ model from turning into a bag of nouns with no permissions.
 
 | Actor | Type | Home | Can | Cannot |
 |---|---|---|---|---|
-| **Platform administrator** | Human, outside tenancy | ORBIT | onboard / suspend tenants, issue first admin accounts, read audit events, force-close abuse, see platform health | read tenant business data — deliveries, vehicles, drivers, customers, obligation amounts |
-| **Tenant administrator** | Human, in tenant | Tenant | manage users and roles, register vehicles/drivers, issue device credentials, create and revoke collaboration grants | act outside its own tenant |
+| **Platform administrator** | Human, outside tenancy | ORBIT | suspend tenants, run back-office / assisted onboarding (create a tenant and issue the first admin account), read audit events, force-close abuse, see platform health | read tenant business data — deliveries, vehicles, drivers, customers, obligation amounts |
+| **Tenant administrator** | Human, in tenant | Tenant | sign up a new company (self-service), complete the company onboarding profile, manage users and roles, register vehicles/drivers, issue device credentials, create and revoke collaboration grants | act outside its own tenant |
 | **Dispatcher** | Human, in tenant | Tenant | create and cancel deliveries, assign vehicles, offer and accept subcontracts, raise disputes | manage tenant users or credentials |
 | **Collaborating dispatcher** | Human, in tenant, acting cross-tenant | Tenant B | within a grant: read grant-scoped delivery data, assign own vehicle, submit proof of delivery | see A's fleet, other deliveries, customers, or obligations beyond that one delivery |
 | **Vehicle device** | Machine | Tenant | publish location and status events for its own vehicle only | read deliveries, read other vehicles, act on any other resource |
@@ -107,7 +107,7 @@ read, not a use case.
 
 | ID | Use case | Primary actor | Ends when / notable rule |
 |---|---|---|---|
-| UC-01 | Onboard a tenant | Platform admin | Tenant exists with country + currency; first tenant-admin account issued; audited |
+| UC-01 | Sign up a tenant (self-service) | Founder (first tenant admin) | Pending workspace and invited admin created with a short signup form; email verification activates both and the admin can sign in; audited |
 | UC-02 | Manage users and roles | Tenant admin | Role assigned: `tenant_admin`, `dispatcher`, `read_only` |
 | UC-03 | Register vehicle, driver, device credential | Tenant admin | Plate unique per tenant; credential bound to exactly one vehicle |
 | UC-04 | Create a delivery | Dispatcher (A) | Delivery is `OPEN`; pickup, dropoff, window, consignee contact recorded |
@@ -126,6 +126,7 @@ read, not a use case.
 | UC-17 | Cancel a delivery | Dispatcher (A) | Before POD → obligation `CANCELLED`, plus a `CANCELLATION_FEE` if B had already assigned a vehicle under a grant (no fee for A's own vehicle). After POD → refused (D-07, D-17) |
 | UC-18 | Suspend a tenant | Platform admin | All credentials and grants revoked immediately; data retained, not deleted |
 | UC-19 | Accept a delivery early | Dispatcher (A) | `COMPLETED` before 72 h. Final; closes the delivery-dispute right; refused while one is open (FR-42) |
+| UC-20 | Onboard a tenant (assisted / back-office) | Platform admin | Tenant exists with country + currency; first tenant-admin account issued with a one-time activation secret; audited |
 
 Two flows deserve a note because they are where the design earns its keep:
 
@@ -154,11 +155,16 @@ Priority: **M** = must ship in v1 · **S** = should · **C** = could (only if v1
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-01 | Platform admin can onboard and suspend tenants | M |
+| FR-01 | Platform admin can suspend tenants and run the assisted/back-office onboarding path | M |
 | FR-02 | Every request is authenticated and evaluated in exactly one tenant context | M |
 | FR-03 | Role-based authorization: `tenant_admin`, `dispatcher`, `read_only` | M |
 | FR-04 | Platform admin can read tenant metadata and audit events, never business records | M |
 | FR-05 | Device credentials are scoped to one vehicle and cannot read business data | M |
+| FR-43 | Self-service signup collects work email, password, company name, country (NGN fixed), optional editable workspace slug and terms acceptance; creates a `pending_verification` tenant and invited admin, and records terms acceptance time and version | M |
+| FR-44 | A single-use, hashed, 24 h email verification token is sent through the configured mail provider; verifying it activates the tenant and first admin, and the admin signs in normally | M |
+| FR-45 | Verification email can be resent after a 60 s cooldown, at most 5 times per user per 24 h; a new token invalidates the previous one; responses do not reveal whether an account exists | M |
+| FR-46 | Unverified signups untouched for 7 days expire and release their workspace slug; signup/resend endpoints are rate limited per client IP | M |
+| FR-47 | After activation the tenant admin completes company and admin profile progressively (required fields plus optional fleet size band and legal name) and reads a derived getting-started checklist | M |
 
 **Fleet**
 
@@ -321,6 +327,10 @@ New questions get an ID and an owner. They do not get to live in a chat thread.
 | BR-12 | Silence within the dispute window is acceptance of the delivery |
 | BR-13 | A grant's authorization ends automatically when the delivery reaches a terminal state |
 | BR-14 | A tenant never sees another tenant's pricing, margin or customer records |
+| BR-15 | A self-service workspace stays `pending_verification` and cannot sign in until its first admin verifies the email; terms acceptance time and version are recorded |
+| BR-16 | Only one verification token is usable per user at a time; issuing a new one invalidates the old one; a token is single-use and expires after 24 h |
+| BR-17 | An unverified self-service workspace expires after 7 days without a resend and releases its slug |
+| BR-18 | The getting-started checklist is derived from the tenant's real rows, never stored as a checklist form |
 
 `TODO` — challenge these. Add the ones the money layer needs that are still missing, and delete any
 you don't believe.
