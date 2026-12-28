@@ -1011,11 +1011,13 @@ deliberately added (`declared_value_minor` is excluded by default).
 login handling, and hourly cleanup wired in `cmd/core`. Integration tests cover the full signup →
 email → verify → login → profile → checklist lifecycle, slug generation and concurrent races,
 resend cooldown/daily cap/invalidation/mail-failure recovery, cleanup releasing slugs, edge rate
-limits, suspension and non-superuser RLS on `email_verifications`. **M4b explain-back drill pending
-(not passed):** why a self-service workspace stays unusable until its single-use hashed token is
-consumed; why resend supersedes the old token and must not reveal whether an account exists.
-Real Brevo delivery will be tested together once the `ORBIT_BREVO_*` environment values are
-provided.
+limits, suspension and non-superuser RLS on `email_verifications`. **M4b explain-back drill passed
+2026-12-28:** you restated that a self-service workspace stays unusable until its single-use hashed
+token is consumed, and that resend invalidates the old token so only the newest link works; you
+also restated that resend must not reveal whether an account exists because that would let
+attackers enumerate signups for phishing and spam. Real Brevo delivery was tested together the same
+day (delivered event recorded), followed by token consumption, workspace activation, login and
+idempotent profile completion.
 
 ---
 
