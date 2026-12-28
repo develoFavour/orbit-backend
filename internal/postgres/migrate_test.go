@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"os"
@@ -196,6 +198,79 @@ func TestMigrateConcurrentRunnersApplyOnce(t *testing.T) {
 	}
 	if total := len(results[0]) + len(results[1]); total != 1 {
 		t.Errorf("applied total = %d (%v + %v), want exactly 1", total, results[0], results[1])
+	}
+}
+
+func TestMigrateAcceptsLineEndingChangeOnAppliedMigration(t *testing.T) {
+	pool, ctx := testPool(t)
+	logger := quietLogger()
+
+	lf := fstest.MapFS{
+		"0001_alpha.sql": {Data: []byte("CREATE SCHEMA alpha;\n")},
+	}
+	if _, err := Migrate(ctx, pool, lf, logger); err != nil {
+		t.Fatalf("initial migrate: %v", err)
+	}
+
+	crlf := fstest.MapFS{
+		"0001_alpha.sql": {Data: []byte("CREATE SCHEMA alpha;\r\n")},
+	}
+	applied, err := Migrate(ctx, pool, crlf, logger)
+	if err != nil {
+		t.Fatalf("migrate after CRLF checkout: %v", err)
+	}
+	if len(applied) != 0 {
+		t.Errorf("applied = %v, want nothing", applied)
+	}
+}
+
+func TestMigrateAcceptsLegacyCRLFRecordedChecksum(t *testing.T) {
+	pool, ctx := testPool(t)
+	logger := quietLogger()
+
+	fsys := fstest.MapFS{
+		"0001_alpha.sql": {Data: []byte("CREATE SCHEMA alpha;\n")},
+	}
+	if _, err := Migrate(ctx, pool, fsys, logger); err != nil {
+		t.Fatalf("initial migrate: %v", err)
+	}
+
+	// Simulate a database written by an older build that hashed CRLF bytes.
+	legacy := sha256.Sum256([]byte("CREATE SCHEMA alpha;\r\n"))
+	if _, err := pool.Exec(ctx,
+		`UPDATE public.schema_migrations SET checksum = $1 WHERE version = '0001'`,
+		hex.EncodeToString(legacy[:]),
+	); err != nil {
+		t.Fatalf("rewrite recorded checksum: %v", err)
+	}
+
+	applied, err := Migrate(ctx, pool, fsys, logger)
+	if err != nil {
+		t.Fatalf("migrate with legacy CRLF checksum: %v", err)
+	}
+	if len(applied) != 0 {
+		t.Errorf("applied = %v, want nothing", applied)
+	}
+}
+
+func TestLoadMigrationsNormalizesLineEndings(t *testing.T) {
+	lf, err := loadMigrations(fstest.MapFS{
+		"0001_alpha.sql": {Data: []byte("SELECT 1;\nSELECT 2;\n")},
+	})
+	if err != nil {
+		t.Fatalf("load LF migration: %v", err)
+	}
+	crlf, err := loadMigrations(fstest.MapFS{
+		"0001_alpha.sql": {Data: []byte("SELECT 1;\r\nSELECT 2;\r\n")},
+	})
+	if err != nil {
+		t.Fatalf("load CRLF migration: %v", err)
+	}
+	if lf[0].checksum != crlf[0].checksum {
+		t.Errorf("checksum differs by line ending: lf=%s crlf=%s", lf[0].checksum, crlf[0].checksum)
+	}
+	if strings.Contains(crlf[0].sql, "\r") {
+		t.Error("migration SQL still contains carriage returns")
 	}
 }
 

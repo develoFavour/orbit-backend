@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,7 +75,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, logger *slog.L
 	var newlyApplied []string
 	for _, m := range migrations {
 		if recorded, ok := applied[m.version]; ok {
-			if recorded != m.checksum {
+			if !matchesChecksum(recorded, []byte(m.sql)) {
 				return nil, fmt.Errorf(
 					"migration %s was modified after it was applied (recorded checksum %s, file checksum %s); add a new migration instead",
 					m.name, recorded, m.checksum,
@@ -130,6 +131,21 @@ func appliedMigrations(ctx context.Context, conn *pgxpool.Conn) (map[string]stri
 	return applied, nil
 }
 
+func checksum(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// matchesChecksum accepts the canonical LF checksum and the legacy checksum of
+// the CRLF form. Older builds hashed whatever line endings the checkout had.
+func matchesChecksum(recorded string, normalized []byte) bool {
+	if recorded == checksum(normalized) {
+		return true
+	}
+	crlf := bytes.ReplaceAll(normalized, []byte("\n"), []byte("\r\n"))
+	return recorded == checksum(crlf)
+}
+
 func loadMigrations(fsys fs.FS) ([]migration, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -146,6 +162,9 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read migration %s: %w", entry.Name(), err)
 		}
+		// Normalise line endings before hashing and executing. A Windows checkout
+		// with autocrlf must not change the checksum of an already-applied file.
+		content = bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))
 
 		name := strings.TrimSuffix(entry.Name(), ".sql")
 		version, _, found := strings.Cut(name, "_")
@@ -153,12 +172,11 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 			return nil, fmt.Errorf("migration %q must be named NNNN_description.sql", entry.Name())
 		}
 
-		sum := sha256.Sum256(content)
 		migrations = append(migrations, migration{
 			version:  version,
 			name:     name,
 			sql:      string(content),
-			checksum: hex.EncodeToString(sum[:]),
+			checksum: checksum(content),
 		})
 	}
 
