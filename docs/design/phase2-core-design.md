@@ -885,8 +885,10 @@ an open assignment rather than stored?") and M3 ("Why does a unique index beat `
 `/v1/shared/deliveries/{deliveryID}`), grant-aware assignment paths and suspension grant revocation.
 Integration tests cover offer lifecycle, accept and accept-vs-withdraw races, allow-list projection,
 revocation/expiry/terminal state, assignment and revoke races, suspension and non-superuser RLS.
-The M4 explain-back drill remains open (not passed): "Why is the grant projection a separate route?
-What does 'deny by default' mean here?"
+The M4 explain-back drill passed 2026-12-28: `/v1/shared/...` is a separate route because it has
+its own authorization rule and response contract; deny-by-default means the projection starts empty
+and exposes only explicitly allow-listed fields, so new delivery fields stay hidden unless
+deliberately added (`declared_value_minor` is excluded by default).
 
 ---
 
