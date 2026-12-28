@@ -65,13 +65,21 @@ The requests are ordered and use scripts to save ids and tokens into the environ
    - **Assign same vehicle to second delivery** proves the conflict is `409 VEHICLE_ALREADY_ASSIGNED`.
    - **Register second vehicle** and **Reassign delivery to second vehicle** show reassignment with the old row preserved as history.
    - **Release assignment** returns the delivery to `OPEN`; **Get delivery after release** shows the history intact; **Delivery timeline** shows `delivery.created`, `delivery.assigned`, `delivery.reassigned` and `delivery.released`.
-10. **09 - Sign out and suspension** - logout revokes the tenant token; suspend revokes all tenant sessions and device credentials and blocks login. Run suspension last.
+10. **09 - Collaboration: offers, grants, shared delivery**
+    - **Onboard second tenant**, **Activate second tenant admin**, **Create second tenant dispatcher**, **Login second tenant dispatcher** and **Register second tenant vehicle** set up tenant B and save `tenantBId`, `tenantBToken`, `memberBToken` and `betaVehicleId`.
+    - **Create offer to tenant B** (tenant A dispatcher) fixes price, term and expiry and saves `offerId`; **Tenant B inbox lists offer** and **Tenant A outbox lists offer** show the two views.
+    - **Tenant B accepts offer (first time: 201)** creates the grant and subcontract obligation in one transaction and saves `grantId` and `obligationId`; **Tenant B repeats accept (idempotent: 200)** returns the same pair.
+    - **Get grant as tenant A** shows metadata and the allow-list; **Tenant B reads shared delivery projection** shows only `id` plus allow-listed fields (no `declared_value_minor`); **Tenant B cannot use owner delivery endpoint** proves `/v1/deliveries/{id}` stays owner-only (`404`).
+    - **Tenant B assigns own vehicle under grant** saves `grantAssignmentId`; **Tenant A sees grantee assignment** shows the tenant B row and grant; **Tenant A releases grantee assignment** returns the delivery to `OPEN`.
+    - **Tenant A revokes grant** soft-drains it; **Tenant B still reads shared delivery while draining** succeeds with grant status `REVOKED`; **Revoked grant blocks new assignment (conflict)** returns `409 GRANT_REVOKED`; **Delivery timeline shows collaboration** lists the cross-tenant audit actions in tenant A's timeline.
+    - **Create offer on second delivery**, **Tenant B declines offer**, **Create replacement offer after decline** and **Tenant A withdraws replacement offer** show the decline and withdrawal paths.
+11. **10 - Sign out and suspension** - logout revokes the tenant token; suspend revokes all tenant sessions, device credentials and grants where the tenant is grantor or grantee, and blocks login. Run suspension last.
 
 You can also use the Collection Runner to run the whole collection in order. Each request has small tests that show pass/fail in the Postman response pane.
 
 ## Trying idempotency by hand
 
-Create vehicle, create driver, create user, update vehicle, update user, suspend, create delivery, and create/release an assignment accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide.
+Create vehicle, create driver, create user, update vehicle, update user, suspend, create delivery, create/release an assignment, create/accept/decline/withdraw an offer, and revoke a grant accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide. Accepting an already accepted offer returns `200` with the same grant and obligation even without a key; the first acceptance returns `201`.
 
 To see replay:
 
@@ -94,9 +102,10 @@ Then start the server again and repeat the flow.
 
 ## Current branch note
 
-All ten folders are on `main` as of `397aab9` (identity, users, platform admin, vehicles, device
-credentials, drivers, role checks, deliveries/assignments, and sign-out/suspension), so running the
-server from `main` gives you the complete collection. The public Render demo auto-deploys `main`; if
-you point Postman at the demo, change `baseUrl` and the platform credentials in the environment to
-the demo's values. The fleet and delivery explain-back drills are still open; merging did not mark
-them passed.
+Folders 00-08 and 10 are on `main` as of `1e69565` (identity, users, platform admin, vehicles, device
+credentials, drivers, role checks, deliveries/assignments, and sign-out/suspension). Folder 09
+(collaboration: offers, grants and the shared projection) is on branch `feature/offers-and-grants`
+and not yet merged; running the server from that branch gives you all eleven folders. The public
+Render demo auto-deploys `main`; if you point Postman at the demo, change `baseUrl` and the platform
+credentials in the environment to the demo's values. The fleet, delivery and collaboration
+explain-back drills are still open; merging did not mark them passed.

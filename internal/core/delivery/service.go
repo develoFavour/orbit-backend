@@ -65,7 +65,9 @@ type Delivery struct {
 type Assignment struct {
 	ID         string     `json:"id"`
 	DeliveryID string     `json:"delivery_id"`
+	TenantID   string     `json:"tenant_id"`
 	VehicleID  string     `json:"vehicle_id"`
+	GrantID    *string    `json:"grant_id,omitempty"`
 	AssignedAt time.Time  `json:"assigned_at"`
 	ReleasedAt *time.Time `json:"released_at,omitempty"`
 	AssignedBy string     `json:"assigned_by"`
@@ -324,10 +326,11 @@ func (s *Service) ListDeliveries(ctx context.Context, actor auth.Principal, in L
 		SELECT d.id::text, d.pickup_address, d.dropoff_address, d.window_start, d.window_end,
 		       d.consignee_name, d.consignee_phone, d.declared_value_minor, d.currency::text,
 		       d.status, d.pod_at, d.completed_at, d.cancelled_at, d.created_at,
-		       a.id::text, a.vehicle_id::text, a.assigned_at, a.assigned_by::text
+		       a.id::text, a.vehicle_id::text, a.tenant_id::text, a.grant_id::text,
+		       a.assigned_at, a.assigned_by::text
 		  FROM core.deliveries d
 		  LEFT JOIN core.assignments a
-		    ON a.delivery_id = d.id AND a.tenant_id = d.tenant_id AND a.released_at IS NULL
+		    ON a.delivery_id = d.id AND a.released_at IS NULL
 		 WHERE d.tenant_id = $1`
 	args := []any{actor.TenantID}
 	add := func(clause string, value any) {
@@ -398,10 +401,11 @@ func (s *Service) GetDelivery(ctx context.Context, actor auth.Principal, deliver
 			SELECT d.id::text, d.pickup_address, d.dropoff_address, d.window_start, d.window_end,
 			       d.consignee_name, d.consignee_phone, d.declared_value_minor, d.currency::text,
 			       d.status, d.pod_at, d.completed_at, d.cancelled_at, d.created_at,
-			       a.id::text, a.vehicle_id::text, a.assigned_at, a.assigned_by::text
+			       a.id::text, a.vehicle_id::text, a.tenant_id::text, a.grant_id::text,
+			       a.assigned_at, a.assigned_by::text
 			  FROM core.deliveries d
 			  LEFT JOIN core.assignments a
-			    ON a.delivery_id = d.id AND a.tenant_id = d.tenant_id AND a.released_at IS NULL
+			    ON a.delivery_id = d.id AND a.released_at IS NULL
 			 WHERE d.tenant_id = $1 AND d.id = $2`, actor.TenantID, deliveryID)
 		var err error
 		out, err = scanDelivery(row)
@@ -412,7 +416,7 @@ func (s *Service) GetDelivery(ctx context.Context, actor auth.Principal, deliver
 			return err
 		}
 
-		history, err := loadAssignments(ctx, tx, actor.TenantID, deliveryID)
+		history, err := loadAssignments(ctx, tx, deliveryID)
 		if err != nil {
 			return err
 		}
@@ -481,9 +485,12 @@ func (s *Service) Timeline(ctx context.Context, actor auth.Principal, deliveryID
 
 // AssignVehicle assigns a vehicle exclusively to a delivery, or reassigns an
 // ASSIGNED delivery by releasing the previous assignment in the same
-// transaction (FR-16, FR-22, FR-23). The partial unique indexes are the
-// arbiters under concurrency: this function never checks "is the vehicle
-// free?" first, so two simultaneous requests cannot both see a free vehicle.
+// transaction (FR-16, FR-22, FR-23). The delivery owner may assign its own
+// vehicle or replace any open assignment; a grantee may assign only its own
+// vehicle under an active grant and may not replace an existing assignment
+// (M4 collaboration). The partial unique indexes are the arbiters under
+// concurrency: this function never checks "is the vehicle free?" first, so two
+// simultaneous requests cannot both see a free vehicle.
 func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliveryID string, in AssignVehicleInput, rec *idem.Recorder) (Assignment, error) {
 	if err := requireDispatcher(actor); err != nil {
 		return Assignment{}, err
@@ -507,21 +514,127 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 		if rec.Replayed() {
 			return nil
 		}
+		now := s.now()
 
-		// Lock the delivery so assignments and releases for the same job are
-		// serialized. Concurrent assignments of the same vehicle to different
-		// deliveries are decided by assignments_one_open_per_vehicle.
-		var status string
+		// First visibility read under SELECT policies: the owner sees its own
+		// delivery; a grantee sees it through a grant or an open offer. The
+		// row is locked below after any grant preconditions are checked.
+		var deliveryTenant, status string
 		err := tx.QueryRow(ctx, `
-			SELECT status FROM core.deliveries
-			 WHERE tenant_id = $1 AND id = $2
-			   FOR UPDATE`, actor.TenantID, deliveryID).Scan(&status)
+			SELECT tenant_id::text, status FROM core.deliveries
+			 WHERE id = $1`, deliveryID).Scan(&deliveryTenant, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
 		}
 		if err != nil {
 			return err
 		}
+		owner := deliveryTenant == actor.TenantID
+		var grantID *string
+		if !owner {
+			// Application-level visibility check keeps behaviour identical
+			// whether or not the database role bypasses RLS. A terminal
+			// delivery or an expired grant is invisible, matching the policy.
+			visible, err := granteeCanSeeDelivery(ctx, tx, deliveryID, deliveryTenant,
+				actor.TenantID, status, now)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+			}
+
+			var gid string
+			err = tx.QueryRow(ctx, `
+				SELECT id::text FROM core.grants
+				 WHERE delivery_id = $1 AND grantor_tenant_id = $2
+				   AND grantee_tenant_id = $3
+				   AND revoked_at IS NULL AND expires_at > $4
+				 ORDER BY created_at DESC, id DESC
+				 LIMIT 1`, deliveryID, deliveryTenant, actor.TenantID, now).Scan(&gid)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// A revoked grant still lets B read while draining but blocks
+				// new work. An open offer alone does not grant action either.
+				var revokedAt *time.Time
+				err2 := tx.QueryRow(ctx, `
+					SELECT revoked_at FROM core.grants
+					 WHERE delivery_id = $1 AND grantor_tenant_id = $2
+					   AND grantee_tenant_id = $3 AND expires_at > $4
+					 ORDER BY created_at DESC, id DESC
+					 LIMIT 1`, deliveryID, deliveryTenant, actor.TenantID, now,
+				).Scan(&revokedAt)
+				if err2 == nil && revokedAt != nil {
+					return httpx.E(http.StatusConflict, "GRANT_REVOKED",
+						"grant is revoked and blocks new work")
+				}
+				if err2 != nil && !errors.Is(err2, pgx.ErrNoRows) {
+					return err2
+				}
+				var offered bool
+				if qerr := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+					    SELECT 1 FROM core.offers
+					     WHERE delivery_id = $1 AND from_tenant_id = $2
+					       AND to_tenant_id = $3 AND status = 'OPEN'
+					       AND expires_at > $4
+					)`, deliveryID, deliveryTenant, actor.TenantID, now,
+				).Scan(&offered); qerr != nil {
+					return qerr
+				}
+				if offered {
+					return httpx.E(http.StatusConflict, "GRANT_NOT_ACTIVE",
+						"an active grant is required to assign a vehicle")
+				}
+				return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+			}
+			if err != nil {
+				return err
+			}
+			grantID = &gid
+		}
+
+		// Lock the delivery so assignments, release, accept and revoke for the
+		// same job are serialized. Concurrent assignments of the same vehicle
+		// to different deliveries are decided by assignments_one_open_per_vehicle.
+		var lockedTenant, lockedStatus string
+		err = tx.QueryRow(ctx, `
+			SELECT tenant_id::text, status FROM core.deliveries
+			 WHERE id = $1
+			   FOR UPDATE`, deliveryID).Scan(&lockedTenant, &lockedStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+		}
+		if err != nil {
+			return err
+		}
+		if lockedTenant != deliveryTenant {
+			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+		}
+		status = lockedStatus
+
+		if !owner {
+			// Re-check the grant under the delivery lock. Revoke takes the same
+			// delivery lock before setting revoked_at, so once this passes the
+			// grant cannot be revoked until this transaction commits.
+			var activeID string
+			err = tx.QueryRow(ctx, `
+				SELECT id::text FROM core.grants
+				 WHERE id = $1 AND delivery_id = $2
+				   AND grantor_tenant_id = $3 AND grantee_tenant_id = $4
+				   AND revoked_at IS NULL AND expires_at > $5
+				   FOR UPDATE`,
+				*grantID, deliveryID, deliveryTenant, actor.TenantID, now,
+			).Scan(&activeID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpx.E(http.StatusConflict, "GRANT_NOT_ACTIVE",
+					"an active grant is required to assign a vehicle")
+			}
+			if err != nil {
+				return err
+			}
+			grantID = &activeID
+		}
+
 		switch status {
 		case "OPEN", "ASSIGNED":
 		case "CANCELLED":
@@ -546,43 +659,70 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 				"vehicle must be available to be assigned")
 		}
 
-		var previousID, previousVehicleID *string
-		if status == "ASSIGNED" {
-			var prevID, prevVehicle string
-			err := tx.QueryRow(ctx, `
-				SELECT id::text, vehicle_id::text FROM core.assignments
-				 WHERE tenant_id = $1 AND delivery_id = $2 AND released_at IS NULL
-				   FOR UPDATE`, actor.TenantID, deliveryID).Scan(&prevID, &prevVehicle)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
+		var previousID, previousVehicleID, previousTenantID *string
+		if owner {
+			var prevID, prevVehicle, prevTenant string
+			var prevGrant *string
+			err = tx.QueryRow(ctx, `
+				SELECT id::text, vehicle_id::text, tenant_id::text, grant_id::text
+				  FROM core.assignments
+				 WHERE delivery_id = $1 AND released_at IS NULL
+				   FOR UPDATE`, deliveryID,
+			).Scan(&prevID, &prevVehicle, &prevTenant, &prevGrant)
 			if err == nil {
 				if prevVehicle == vehicleID {
 					return httpx.E(http.StatusConflict, "VEHICLE_ALREADY_ASSIGNED",
 						"vehicle is already assigned to this delivery")
 				}
-				previousID, previousVehicleID = &prevID, &prevVehicle
+				previousID, previousVehicleID, previousTenantID = &prevID, &prevVehicle, &prevTenant
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		} else {
+			// A subcontractor can add its own vehicle to an unassigned job but
+			// cannot release or replace another tenant's assignment.
+			var ownID, ownVehicle string
+			err = tx.QueryRow(ctx, `
+				SELECT id::text, vehicle_id::text FROM core.assignments
+				 WHERE delivery_id = $1 AND tenant_id = $2 AND released_at IS NULL`,
+				deliveryID, actor.TenantID).Scan(&ownID, &ownVehicle)
+			if err == nil {
+				if ownVehicle == vehicleID {
+					return httpx.E(http.StatusConflict, "VEHICLE_ALREADY_ASSIGNED",
+						"vehicle is already assigned to this delivery")
+				}
+				return httpx.E(http.StatusConflict, "DELIVERY_ALREADY_ASSIGNED",
+					"delivery already has an open assignment")
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if status == "ASSIGNED" {
+				return httpx.E(http.StatusConflict, "DELIVERY_ALREADY_ASSIGNED",
+					"delivery already has an open assignment")
 			}
 		}
 
-		now := s.now()
 		if previousID != nil {
 			// Reassignment closes the old row and opens a new one in the same
-			// transaction; a failure below rolls the release back too.
+			// transaction; a failure below rolls the release back too. The
+			// owner may replace a subcontractor's assignment too.
 			if _, err := tx.Exec(ctx, `
 				UPDATE core.assignments SET released_at = $3
-				 WHERE tenant_id = $1 AND id = $2 AND released_at IS NULL`,
-				actor.TenantID, *previousID, now); err != nil {
+				 WHERE delivery_id = $1 AND id = $2 AND released_at IS NULL`,
+				deliveryID, *previousID, now); err != nil {
 				return err
 			}
 		}
 
 		err = tx.QueryRow(ctx, `
-			INSERT INTO core.assignments (tenant_id, delivery_id, vehicle_id, assigned_by, assigned_at)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id::text, delivery_id::text, vehicle_id::text, assigned_at, assigned_by::text`,
-			actor.TenantID, deliveryID, vehicleID, actor.UserID, now,
-		).Scan(&out.ID, &out.DeliveryID, &out.VehicleID, &out.AssignedAt, &out.AssignedBy)
+			INSERT INTO core.assignments
+			    (tenant_id, delivery_id, vehicle_id, grant_id, assigned_by, assigned_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id::text, delivery_id::text, vehicle_id::text, tenant_id::text,
+			          grant_id::text, assigned_at, assigned_by::text`,
+			actor.TenantID, deliveryID, vehicleID, grantID, actor.UserID, now,
+		).Scan(&out.ID, &out.DeliveryID, &out.VehicleID, &out.TenantID,
+			&out.GrantID, &out.AssignedAt, &out.AssignedBy)
 		if constraint := uniqueViolationConstraint(err); constraint != "" {
 			switch constraint {
 			case "assignments_one_open_per_vehicle":
@@ -598,11 +738,19 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 		}
 
 		if status == "OPEN" {
-			if _, err := tx.Exec(ctx, `
-				UPDATE core.deliveries SET status = 'ASSIGNED'
-				 WHERE tenant_id = $1 AND id = $2 AND status = 'OPEN'`,
-				actor.TenantID, deliveryID); err != nil {
-				return err
+			if owner {
+				if _, err := tx.Exec(ctx, `
+					UPDATE core.deliveries SET status = 'ASSIGNED'
+					 WHERE tenant_id = $1 AND id = $2 AND status = 'OPEN'`,
+					actor.TenantID, deliveryID); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE core.deliveries SET status = 'ASSIGNED'
+					 WHERE id = $1 AND status = 'OPEN'`, deliveryID); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -611,27 +759,35 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 		if previousID != nil {
 			action = "delivery.reassigned"
 			before = map[string]any{
-				"status":        "ASSIGNED",
-				"assignment_id": *previousID,
-				"vehicle_id":    *previousVehicleID,
-				"released_at":   now,
+				"status":                "ASSIGNED",
+				"assignment_id":         *previousID,
+				"assignment_tenant_id":  *previousTenantID,
+				"vehicle_id":            *previousVehicleID,
+				"released_at":           now,
 			}
 		} else if status == "ASSIGNED" {
 			before = map[string]any{"status": "ASSIGNED"}
 		}
+		after := map[string]any{
+			"status":               "ASSIGNED",
+			"assignment_id":        out.ID,
+			"assignment_tenant_id": out.TenantID,
+			"vehicle_id":           out.VehicleID,
+		}
+		if out.GrantID != nil {
+			after["grant_id"] = *out.GrantID
+		}
+		// Cross-tenant transitions land on the delivery owner's timeline with
+		// the acting subcontractor dispatcher kept as actor (FR-14, FR-21).
 		if err := audit.Write(ctx, tx, audit.Event{
-			TenantID:    actor.TenantID,
-			ActorType:   "user",
-			ActorID:     actor.UserID,
-			Action:      action,
-			SubjectType: "delivery",
-			SubjectID:   deliveryID,
-			Before:      before,
-			After: map[string]any{
-				"status":        "ASSIGNED",
-				"assignment_id": out.ID,
-				"vehicle_id":    out.VehicleID,
-			},
+			TenantID:      deliveryTenant,
+			ActorType:     "user",
+			ActorID:       actor.UserID,
+			Action:        action,
+			SubjectType:   "delivery",
+			SubjectID:     deliveryID,
+			Before:        before,
+			After:         after,
 			CorrelationID: reqctx.RequestID(ctx),
 		}); err != nil {
 			return err
@@ -645,8 +801,9 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 }
 
 // ReleaseAssignment closes an open assignment and returns the delivery to
-// OPEN. The released row stays as history (FR-16); releasing an already
-// released assignment is a conflict, not a silent success.
+// OPEN. Only the delivery owner may release, including releasing a
+// subcontractor's open assignment; the released row stays as history (FR-16).
+// Releasing an already released assignment is a conflict, not silent success.
 func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, deliveryID, assignmentID string, rec *idem.Recorder) (Assignment, error) {
 	if err := requireDispatcher(actor); err != nil {
 		return Assignment{}, err
@@ -667,8 +824,34 @@ func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, d
 			return nil
 		}
 
-		var status string
+		// Visibility check first: a delivery the caller cannot see answers 404.
+		// A grantee that can see the shared delivery still cannot release it.
+		now := s.now()
+		var deliveryTenant, deliveryStatus string
 		err := tx.QueryRow(ctx, `
+			SELECT tenant_id::text, status FROM core.deliveries
+			 WHERE id = $1`, deliveryID).Scan(&deliveryTenant, &deliveryStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+		}
+		if err != nil {
+			return err
+		}
+		if deliveryTenant != actor.TenantID {
+			visible, err := granteeCanSeeDelivery(ctx, tx, deliveryID, deliveryTenant,
+				actor.TenantID, deliveryStatus, now)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+			}
+			return httpx.E(http.StatusForbidden, "FORBIDDEN",
+				"only the delivery owner can release assignments")
+		}
+
+		var status string
+		err = tx.QueryRow(ctx, `
 			SELECT status FROM core.deliveries
 			 WHERE tenant_id = $1 AND id = $2
 			   FOR UPDATE`, actor.TenantID, deliveryID).Scan(&status)
@@ -681,11 +864,13 @@ func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, d
 
 		var releasedAt *time.Time
 		err = tx.QueryRow(ctx, `
-			SELECT id::text, delivery_id::text, vehicle_id::text, assigned_at, released_at, assigned_by::text
+			SELECT id::text, delivery_id::text, vehicle_id::text, tenant_id::text,
+			       grant_id::text, assigned_at, released_at, assigned_by::text
 			  FROM core.assignments
-			 WHERE tenant_id = $1 AND delivery_id = $2 AND id = $3
-			   FOR UPDATE`, actor.TenantID, deliveryID, assignmentID,
-		).Scan(&out.ID, &out.DeliveryID, &out.VehicleID, &out.AssignedAt, &releasedAt, &out.AssignedBy)
+			 WHERE delivery_id = $1 AND id = $2
+			   FOR UPDATE`, deliveryID, assignmentID,
+		).Scan(&out.ID, &out.DeliveryID, &out.VehicleID, &out.TenantID,
+			&out.GrantID, &out.AssignedAt, &releasedAt, &out.AssignedBy)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.E(http.StatusNotFound, "ASSIGNMENT_NOT_FOUND", "assignment not found")
 		}
@@ -700,11 +885,10 @@ func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, d
 				"delivery does not have an open assignment")
 		}
 
-		now := s.now()
 		if _, err := tx.Exec(ctx, `
-			UPDATE core.assignments SET released_at = $4
-			 WHERE tenant_id = $1 AND delivery_id = $2 AND id = $3 AND released_at IS NULL`,
-			actor.TenantID, deliveryID, assignmentID, now); err != nil {
+			UPDATE core.assignments SET released_at = $3
+			 WHERE delivery_id = $1 AND id = $2 AND released_at IS NULL`,
+			deliveryID, assignmentID, now); err != nil {
 			return err
 		}
 		out.ReleasedAt = &now
@@ -716,24 +900,32 @@ func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, d
 			return err
 		}
 
+		before := map[string]any{
+			"status":               "ASSIGNED",
+			"assignment_id":        out.ID,
+			"assignment_tenant_id": out.TenantID,
+			"vehicle_id":           out.VehicleID,
+		}
+		after := map[string]any{
+			"status":               "OPEN",
+			"assignment_id":        out.ID,
+			"assignment_tenant_id": out.TenantID,
+			"vehicle_id":           out.VehicleID,
+			"released_at":          now,
+		}
+		if out.GrantID != nil {
+			before["grant_id"] = *out.GrantID
+			after["grant_id"] = *out.GrantID
+		}
 		if err := audit.Write(ctx, tx, audit.Event{
-			TenantID:    actor.TenantID,
-			ActorType:   "user",
-			ActorID:     actor.UserID,
-			Action:      "delivery.released",
-			SubjectType: "delivery",
-			SubjectID:   deliveryID,
-			Before: map[string]any{
-				"status":        "ASSIGNED",
-				"assignment_id": out.ID,
-				"vehicle_id":    out.VehicleID,
-			},
-			After: map[string]any{
-				"status":        "OPEN",
-				"assignment_id": out.ID,
-				"vehicle_id":    out.VehicleID,
-				"released_at":   now,
-			},
+			TenantID:      actor.TenantID,
+			ActorType:     "user",
+			ActorID:       actor.UserID,
+			Action:        "delivery.released",
+			SubjectType:   "delivery",
+			SubjectID:     deliveryID,
+			Before:        before,
+			After:         after,
 			CorrelationID: reqctx.RequestID(ctx),
 		}); err != nil {
 			return err
@@ -752,24 +944,27 @@ type rowScanner interface {
 
 func scanDelivery(row rowScanner) (Delivery, error) {
 	var (
-		out                                 Delivery
-		assignmentID, vehicleID, assignedBy *string
-		assignedAt                          *time.Time
+		out                                                     Delivery
+		assignmentID, vehicleID, assignmentTenant, assignedBy *string
+		grantID                                                 *string
+		assignedAt                                              *time.Time
 	)
 	if err := row.Scan(
 		&out.ID, &out.PickupAddress, &out.DropoffAddress, &out.WindowStart, &out.WindowEnd,
 		&out.ConsigneeName, &out.ConsigneePhone, &out.DeclaredValueMinor, &out.Currency,
 		&out.Status, &out.PodAt, &out.CompletedAt, &out.CancelledAt, &out.CreatedAt,
-		&assignmentID, &vehicleID, &assignedAt, &assignedBy,
+		&assignmentID, &vehicleID, &assignmentTenant, &grantID, &assignedAt, &assignedBy,
 	); err != nil {
 		return Delivery{}, err
 	}
 	out.EffectiveStatus = out.Status
-	if assignmentID != nil && vehicleID != nil && assignedAt != nil && assignedBy != nil {
+	if assignmentID != nil && vehicleID != nil && assignmentTenant != nil && assignedAt != nil && assignedBy != nil {
 		out.CurrentAssignment = &Assignment{
 			ID:         *assignmentID,
 			DeliveryID: out.ID,
+			TenantID:   *assignmentTenant,
 			VehicleID:  *vehicleID,
+			GrantID:    grantID,
 			AssignedAt: *assignedAt,
 			AssignedBy: *assignedBy,
 		}
@@ -777,12 +972,13 @@ func scanDelivery(row rowScanner) (Delivery, error) {
 	return out, nil
 }
 
-func loadAssignments(ctx context.Context, tx pgx.Tx, tenantID, deliveryID string) ([]Assignment, error) {
+func loadAssignments(ctx context.Context, tx pgx.Tx, deliveryID string) ([]Assignment, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, delivery_id::text, vehicle_id::text, assigned_at, released_at, assigned_by::text
+		SELECT id::text, delivery_id::text, vehicle_id::text, tenant_id::text, grant_id::text,
+		       assigned_at, released_at, assigned_by::text
 		  FROM core.assignments
-		 WHERE tenant_id = $1 AND delivery_id = $2
-		 ORDER BY assigned_at, id`, tenantID, deliveryID)
+		 WHERE delivery_id = $1
+		 ORDER BY assigned_at, id`, deliveryID)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +986,8 @@ func loadAssignments(ctx context.Context, tx pgx.Tx, tenantID, deliveryID string
 	history := make([]Assignment, 0)
 	for rows.Next() {
 		var a Assignment
-		if err := rows.Scan(&a.ID, &a.DeliveryID, &a.VehicleID, &a.AssignedAt, &a.ReleasedAt, &a.AssignedBy); err != nil {
+		if err := rows.Scan(&a.ID, &a.DeliveryID, &a.VehicleID, &a.TenantID, &a.GrantID,
+			&a.AssignedAt, &a.ReleasedAt, &a.AssignedBy); err != nil {
 			return nil, err
 		}
 		history = append(history, a)
@@ -843,6 +1040,43 @@ func validDeliveryStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+func isTerminalDeliveryStatus(status string) bool {
+	switch status {
+	case "CANCELLED", "DELIVERED", "COMPLETED":
+		return true
+	default:
+		return false
+	}
+}
+
+// granteeCanSeeDelivery mirrors the deliveries_grantee_select RLS policy so
+// the API behaves the same on a superuser connection (local Compose) and on a
+// non-superuser connection (hosted). A grant lets B read while draining even
+// after revoke, until expiry or terminal delivery; an open unexpired offer
+// also makes the delivery visible so B can accept it.
+func granteeCanSeeDelivery(ctx context.Context, tx pgx.Tx, deliveryID, ownerTenantID, granteeTenantID, status string, now time.Time) (bool, error) {
+	if isTerminalDeliveryStatus(status) {
+		return false, nil
+	}
+	var visible bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM core.grants g
+		     WHERE g.delivery_id = $1
+		       AND g.grantor_tenant_id = $2
+		       AND g.grantee_tenant_id = $3
+		       AND g.expires_at > $4
+		) OR EXISTS (
+		    SELECT 1 FROM core.offers o
+		     WHERE o.delivery_id = $1
+		       AND o.from_tenant_id = $2
+		       AND o.to_tenant_id = $3
+		       AND o.status = 'OPEN'
+		       AND o.expires_at > $4
+		)`, deliveryID, ownerTenantID, granteeTenantID, now).Scan(&visible)
+	return visible, err
 }
 
 func isCurrencyCode(s string) bool {

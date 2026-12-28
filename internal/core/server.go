@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/develoFavour/orbit-backend/internal/core/collab"
 	"github.com/develoFavour/orbit-backend/internal/core/delivery"
 	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
@@ -40,6 +41,7 @@ type Server struct {
 	identity   *identity.Service
 	fleet      *fleet.Service
 	deliveries *delivery.Service
+	collab     *collab.Service
 }
 
 // Option configures optional Core subsystems.
@@ -58,6 +60,12 @@ func WithFleet(svc *fleet.Service) Option {
 // WithDeliveries mounts the Phase 2 delivery and assignment routes.
 func WithDeliveries(svc *delivery.Service) Option {
 	return func(s *Server) { s.deliveries = svc }
+}
+
+// WithCollab mounts the Phase 2 collaboration routes (offers, grants, shared
+// projection).
+func WithCollab(svc *collab.Service) Option {
+	return func(s *Server) { s.collab = svc }
 }
 
 // NewServer creates the Core HTTP server.
@@ -94,6 +102,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.deliveries != nil {
 		s.deliveries.Register(mux)
+	}
+	if s.collab != nil {
+		s.collab.Register(mux)
 	}
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("/", s.handleNotFound)

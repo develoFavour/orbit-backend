@@ -219,11 +219,12 @@ func (s *Service) ListTenants(ctx context.Context, actor auth.Principal) ([]Tena
 	return tenants, nil
 }
 
-// SuspendTenant suspends a tenant and revokes every user session and device
-// credential immediately (UC-18). Grants are revoked here too once that table
-// arrives in M4. The transaction runs with the target tenant's RLS context, so
-// the fleet tables need no platform-administrator bypass (FR-04). Data is
-// retained, never deleted.
+// SuspendTenant suspends a tenant and revokes every user session, device
+// credential and grant involving it immediately (UC-18). The transaction runs
+// with the target tenant's RLS context, so the fleet and collaboration tables
+// need no platform-administrator bypass (FR-04). A grant is soft-drained, not
+// deleted, and the grantee keeps read access only until expiry or terminal
+// delivery; data is retained, never deleted.
 func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenantID string, rec *idem.Recorder) error {
 	if actor.Kind != auth.KindPlatform {
 		return httpx.E(403, "FORBIDDEN", "platform administrator only")
@@ -274,6 +275,13 @@ func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenan
 		if err != nil {
 			return err
 		}
+		grantTag, err := tx.Exec(ctx, `
+			UPDATE core.grants SET revoked_at = now()
+			 WHERE (grantor_tenant_id = $1 OR grantee_tenant_id = $1)
+			   AND revoked_at IS NULL`, tenantID)
+		if err != nil {
+			return err
+		}
 
 		if err := audit.Write(ctx, tx, audit.Event{
 			TenantID:    tenantID,
@@ -286,6 +294,7 @@ func (s *Service) SuspendTenant(ctx context.Context, actor auth.Principal, tenan
 				"slug":                slug,
 				"sessions_revoked":    tag.RowsAffected(),
 				"credentials_revoked": credTag.RowsAffected(),
+				"grants_revoked":      grantTag.RowsAffected(),
 			},
 			CorrelationID: reqctx.RequestID(ctx),
 		}); err != nil {

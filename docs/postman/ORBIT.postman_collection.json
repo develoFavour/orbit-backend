@@ -1882,8 +1882,1136 @@
         }
       ]
     },
+{
+      "name": "09 - Collaboration: offers, grants, shared delivery",
+      "item": [
+        {
+          "name": "Onboard second tenant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"slug\": \"{{tenantBSlug}}\",\n  \"name\": \"{{tenantBName}}\",\n  \"country\": \"NG\",\n  \"currency\": \"NGN\",\n  \"admin_email\": \"{{adminBEmail}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/platform/tenants",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "platform", "tenants"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Creates tenant B (the subcontractor) and its first admin. The pre-request script generates a fresh slug and admin email so the folder can be repeated. Saves tenantBId, adminBId and activationSecretB. One-time-secret route: no Idempotency-Key."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const slug = 'beta-' + Date.now().toString(36);",
+                  "pm.environment.set('tenantBSlug', slug);",
+                  "pm.environment.set('adminBEmail', 'admin@' + slug + '.test');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "if (data.tenant) { pm.environment.set('tenantBId', data.tenant.id); }",
+                  "if (data.admin) { pm.environment.set('adminBId', data.admin.id); }",
+                  "if (data.activation_secret) { pm.environment.set('activationSecretB', data.activation_secret); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Activate second tenant admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_slug\": \"{{tenantBSlug}}\",\n  \"email\": \"{{adminBEmail}}\",\n  \"secret\": \"{{activationSecretB}}\",\n  \"password\": \"{{adminBPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/auth/activate",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "auth", "activate"]
+            },
+            "description": "Consumes tenant B's activation secret and opens a session. Saves tenantBToken (tenant B admin)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "if (data.token) { pm.environment.set('tenantBToken', data.token); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create second tenant dispatcher",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{dispatcherBEmail}}\",\n  \"password\": \"{{memberBPassword}}\",\n  \"role\": \"dispatcher\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/users",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "users"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant B admin creates a dispatcher. Offers are accepted by tenant B's dispatcher. Saves memberBId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "if (data.user) { pm.environment.set('memberBId', data.user.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login second tenant dispatcher",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_slug\": \"{{tenantBSlug}}\",\n  \"email\": \"{{dispatcherBEmail}}\",\n  \"password\": \"{{memberBPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "auth", "login"]
+            },
+            "description": "Signs in tenant B's dispatcher. Saves memberBToken."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "if (data.token) { pm.environment.set('memberBToken', data.token); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register second tenant vehicle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plate\": \"{{betaVehiclePlate}}\",\n  \"kind\": \"van\",\n  \"capacity_kg\": 800\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/vehicles",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "vehicles"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant B admin registers a vehicle. Saves betaVehicleId. The pre-request script generates a fresh plate."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const plate = 'LAGB-' + Date.now().toString(36).slice(-6).toUpperCase();",
+                  "pm.environment.set('betaVehiclePlate', plate);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "if (data.vehicle) { pm.environment.set('betaVehicleId', data.vehicle.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create offer to tenant B",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. Fix this value to a constant and resend to see the stored response replayed."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_tenant_id\": \"{{tenantBId}}\",\n  \"price_minor\": 1500000,\n  \"term_days\": 7,\n  \"expires_at\": \"{{offerExpiresAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/offers",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "offers"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant A's dispatcher offers the OPEN delivery to tenant B at a fixed price, term and expiry. Creates no money and no obligation. Saves offerId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const expires = new Date(Date.now() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('offerExpiresAt', expires.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is OPEN', () => pm.expect(offer.status).to.eql('OPEN'));",
+                  "pm.test('effective status is OPEN', () => pm.expect(offer.effective_status).to.eql('OPEN'));",
+                  "pm.test('currency is NGN', () => pm.expect(offer.currency).to.eql('NGN'));",
+                  "pm.test('price is fixed', () => pm.expect(offer.price_minor).to.eql(1500000));",
+                  "if (offer) { pm.environment.set('offerId', offer.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B inbox lists offer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers?box=inbox",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers"],
+              "query": [
+                {
+                  "key": "box",
+                  "value": "inbox"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant B's dispatcher sees offers addressed to tenant B."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const offers = pm.response.json().offers;",
+                  "pm.test('offer is in B inbox', () => pm.expect(offers.some(o => o.id === pm.environment.get('offerId'))).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A outbox lists offer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers?box=outbox",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers"],
+              "query": [
+                {
+                  "key": "box",
+                  "value": "outbox"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant A's dispatcher sees offers it sent."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const offers = pm.response.json().offers;",
+                  "pm.test('offer is in A outbox', () => pm.expect(offers.some(o => o.id === pm.environment.get('offerId'))).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B accepts offer (first time: 201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Optional. A repeat with a new key returns 200 and the same grant/obligation."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers/{{offerId}}/accept",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers", "{{offerId}}", "accept"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Accepting is one transaction: offer ACCEPTED, grant issued to tenant B, subcontract obligation created BORN. The default grant allow-list excludes declared_value_minor. Saves grantId and obligationId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('offer is ACCEPTED', () => pm.expect(data.offer.status).to.eql('ACCEPTED'));",
+                  "pm.test('grant is ACTIVE', () => pm.expect(data.grant.status).to.eql('ACTIVE'));",
+                  "pm.test('grant parties are A and B', () => { pm.expect(data.grant.grantor_tenant_id).to.eql(pm.environment.get('tenantId')); pm.expect(data.grant.grantee_tenant_id).to.eql(pm.environment.get('tenantBId')); });",
+                  "pm.test('declared value is denied by default', () => pm.expect(data.grant.allowed_fields).to.not.include('declared_value_minor'));",
+                  "pm.test('obligation is BORN subcontract', () => { pm.expect(data.obligation.status).to.eql('BORN'); pm.expect(data.obligation.kind).to.eql('SUBCONTRACT'); });",
+                  "if (data.grant) { pm.environment.set('grantId', data.grant.id); }",
+                  "if (data.obligation) { pm.environment.set('obligationId', data.obligation.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B repeats accept (idempotent: 200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers/{{offerId}}/accept",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers", "{{offerId}}", "accept"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Accepting an already accepted offer returns 200 with the same grant and obligation; no second grant, obligation or audit row is created."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('same grant', () => pm.expect(data.grant.id).to.eql(pm.environment.get('grantId')));",
+                  "pm.test('same obligation', () => pm.expect(data.obligation.id).to.eql(pm.environment.get('obligationId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get grant as tenant A",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/grants/{{grantId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "grants", "{{grantId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Either party reads grant metadata and its allow-list. Tenant A sees the grant it issued."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const g = pm.response.json().grant;",
+                  "pm.test('grant is ACTIVE', () => pm.expect(g.status).to.eql('ACTIVE'));",
+                  "pm.test('declared value is denied', () => pm.expect(g.allowed_fields).to.not.include('declared_value_minor'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B reads shared delivery projection",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/shared/deliveries/{{deliveryId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "shared", "deliveries", "{{deliveryId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The grant-scoped read model. Only id plus allow-listed fields are returned; declared_value_minor is absent by default."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "const d = data.delivery;",
+                  "pm.test('only allow-listed keys', () => pm.expect(Object.keys(d).sort()).to.eql(['consignee_name','consignee_phone','currency','dropoff_address','id','pickup_address','window_end','window_start'].sort()));",
+                  "pm.test('declared value is absent', () => pm.expect(d).to.not.have.property('declared_value_minor'));",
+                  "pm.test('grant is ACTIVE', () => pm.expect(data.grant.status).to.eql('ACTIVE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B cannot use owner delivery endpoint",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The ordinary delivery endpoint stays owner-only. Expected: 404 DELIVERY_NOT_FOUND, not the shared projection."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 404', () => pm.response.to.have.status(404));",
+                  "pm.test('code is DELIVERY_NOT_FOUND', () => pm.expect(pm.response.json().error.code).to.eql('DELIVERY_NOT_FOUND'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B assigns own vehicle under grant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{betaVehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Under an active grant, tenant B may assign its own available vehicle to this delivery. The assignment records tenant B and the grant id. Saves grantAssignmentId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('assignment belongs to tenant B', () => pm.expect(a.tenant_id).to.eql(pm.environment.get('tenantBId')));",
+                  "pm.test('assignment cites the grant', () => pm.expect(a.grant_id).to.eql(pm.environment.get('grantId')));",
+                  "if (a) { pm.environment.set('grantAssignmentId', a.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A sees grantee assignment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The delivery owner sees the full assignment history including tenant B's row, the current assignment's tenant and grant."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().delivery;",
+                  "pm.test('delivery is ASSIGNED', () => pm.expect(d.status).to.eql('ASSIGNED'));",
+                  "pm.test('current assignment belongs to tenant B', () => pm.expect(d.current_assignment.tenant_id).to.eql(pm.environment.get('tenantBId')));",
+                  "pm.test('current assignment cites the grant', () => pm.expect(d.current_assignment.grant_id).to.eql(pm.environment.get('grantId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A releases grantee assignment",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments/{{grantAssignmentId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments", "{{grantAssignmentId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Only the delivery owner may release an assignment, including one owned by tenant B. The row stays as history and the delivery returns to OPEN."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('assignment is released', () => pm.expect(a.released_at === undefined || a.released_at === null).to.eql(false));",
+                  "pm.test('released row still belongs to tenant B', () => pm.expect(a.tenant_id).to.eql(pm.environment.get('tenantBId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A revokes grant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/grants/{{grantId}}/revoke",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "grants", "{{grantId}}", "revoke"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Soft-drain revoke: blocks new work now, while the grantee keeps shared read access until the delivery is terminal or the grant expires. Repeating the revoke returns the same revoked_at."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const g = pm.response.json().grant;",
+                  "pm.test('grant is REVOKED', () => pm.expect(g.status).to.eql('REVOKED'));",
+                  "pm.test('revoked_at is set', () => pm.expect(g.revoked_at === undefined || g.revoked_at === null).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B still reads shared delivery while draining",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/shared/deliveries/{{deliveryId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "shared", "deliveries", "{{deliveryId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A revoked grant is draining, not ended: the shared projection remains readable and reports grant status REVOKED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('grant is REVOKED', () => pm.expect(data.grant.status).to.eql('REVOKED'));",
+                  "pm.test('declared value is still absent', () => pm.expect(data.delivery).to.not.have.property('declared_value_minor'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Revoked grant blocks new assignment (conflict)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{betaVehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/assignments",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "assignments"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "New work under a revoked grant is refused. Expected: 409 GRANT_REVOKED, no assignment row."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 409', () => pm.response.to.have.status(409));",
+                  "pm.test('code is GRANT_REVOKED', () => pm.expect(pm.response.json().error.code).to.eql('GRANT_REVOKED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery timeline shows collaboration",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{deliveryId}}/timeline",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{deliveryId}}", "timeline"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{tenantToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Cross-tenant accept/assign/revoke audits are written into tenant A's timeline with tenant B's user as actor."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const actions = pm.response.json().events.map(e => e.action);",
+                  "for (const action of ['offer.created','offer.accepted','grant.issued','obligation.created','delivery.assigned','delivery.released','grant.revoked']) {",
+                  "  pm.test(action + ' is recorded', () => pm.expect(actions).to.include(action));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create offer on second delivery",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_tenant_id\": \"{{tenantBId}}\",\n  \"price_minor\": 900000,\n  \"term_days\": 3,\n  \"expires_at\": \"{{offerExpiresAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{secondDeliveryId}}/offers",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{secondDeliveryId}}", "offers"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A second delivery gets its own offer, used to show decline and withdrawal. Saves secondOfferId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const expires = new Date(Date.now() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('offerExpiresAt', expires.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is OPEN', () => pm.expect(offer.status).to.eql('OPEN'));",
+                  "if (offer) { pm.environment.set('secondOfferId', offer.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B declines offer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers/{{secondOfferId}}/decline",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers", "{{secondOfferId}}", "decline"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Declining makes the offer terminal DECLINED and creates no grant or obligation."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is DECLINED', () => pm.expect(offer.status).to.eql('DECLINED'));",
+                  "pm.test('effective status is DECLINED', () => pm.expect(offer.effective_status).to.eql('DECLINED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create replacement offer after decline",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_tenant_id\": \"{{tenantBId}}\",\n  \"price_minor\": 950000,\n  \"term_days\": 3,\n  \"expires_at\": \"{{offerExpiresAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{secondDeliveryId}}/offers",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "deliveries", "{{secondDeliveryId}}", "offers"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A terminal declined offer frees the one-open-offer slot for the same delivery and tenant. Saves the new secondOfferId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const expires = new Date(Date.now() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('offerExpiresAt', expires.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is OPEN', () => pm.expect(offer.status).to.eql('OPEN'));",
+                  "if (offer) { pm.environment.set('secondOfferId', offer.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A withdraws replacement offer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers/{{secondOfferId}}/withdraw",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "offers", "{{secondOfferId}}", "withdraw"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The sender withdraws an open offer; it becomes terminal WITHDRAWN. Only the sender may withdraw."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is WITHDRAWN', () => pm.expect(offer.status).to.eql('WITHDRAWN'));",
+                  "pm.test('effective status is WITHDRAWN', () => pm.expect(offer.effective_status).to.eql('WITHDRAWN'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
     {
-      "name": "09 - Sign out and suspension",
+      "name": "10 - Sign out and suspension",
       "item": [
         {
           "name": "Tenant logout",

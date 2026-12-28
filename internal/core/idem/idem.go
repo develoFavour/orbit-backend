@@ -90,6 +90,15 @@ func (r *Recorder) Response() []byte { return r.body }
 // Status is the stored response status, valid only after Replayed.
 func (r *Recorder) Status() int { return r.status }
 
+// SetStatus changes the status recorded for a fresh (non-replayed) response.
+// It exists for endpoints whose success status depends on the outcome, such
+// as an idempotent accept that returns 201 the first time and 200 on repeat.
+func (r *Recorder) SetStatus(status int) {
+	if r != nil && !r.replayed {
+		r.status = status
+	}
+}
+
 // WriteReplay writes the stored response verbatim.
 func (r *Recorder) WriteReplay(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

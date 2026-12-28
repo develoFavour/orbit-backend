@@ -223,6 +223,25 @@ overlaps the requested range), `limit` (1-100) and an opaque `cursor`; the respo
 flag"; it is a different read model whose SELECT list is built from the grant. Making it a different
 path means a missing grant cannot silently fall through to the full record.
 
+**M4 implementation notes (2026-12-28, branch `feature/offers-and-grants`):**
+- Accept returns `201` the first time and `200` with the same grant + obligation on a repeat, with or
+  without an `Idempotency-Key`; the accept transaction creates the offer decision, grant, subcontract
+  obligation, `BORN` event and audit rows together.
+- The default grant allow-list excludes `declared_value_minor`; a grant may only name fields in the
+  fixed `projectionColumns` map, and the SELECT list and response map are both built from the same
+  allow-list walk.
+- Grant backstop expiry is `max(delivery.window_end, acceptance time) + 7 days`. Terminal delivery
+  state or an explicit revoke ends access earlier.
+- A revoked grant is soft-drain: it blocks new assignments immediately but keeps the grantee's
+  `/shared` read until the delivery is terminal or the grant expires. Grant status is derived as
+  `ACTIVE`, `REVOKED` (draining) or `ENDED`.
+- Expired OPEN offers report `effective_status: EXPIRED` on read; creating a new offer for the same
+  delivery + invitee lazily marks the old one `EXPIRED` (with an `offer.expired` audit row) because the
+  one-OPEN-per-pair partial unique index cannot call `now()`.
+- Ordinary `/v1/deliveries` routes stay owner-only; the grantee's only cross-tenant delivery read is
+  `/v1/shared/deliveries/{deliveryID}`. A cross-tenant order is authorized by the user's home tenant
+  plus the grant, and audits land in the delivery owner's timeline with the acting user's id.
+
 ### 4.6 Money and disputes
 
 | Method | Path | Who | Purpose | UC/FR |
@@ -464,6 +483,18 @@ CREATE TABLE core.grants (
 `offer_id UNIQUE` is doing two jobs: it prevents two grants for one offer, and it is what makes a
 retried acceptance return the same grant instead of creating a second one (FR-25, NFR-08).
 
+**M4 implementation notes (migration `0005_collaboration.sql`):** the draft tables above are kept,
+plus composite foreign keys that refuse attaching an offer, grant or obligation to a delivery,
+offer or parties that do not match (`offers_delivery_owner_fk`, `grants_offer_matches_offer`,
+`obligations_grant_matches`), a `grants_revoked_after_creation` check, currency-format and
+known-allow-list checks, immutable-column triggers on offers and grants (only the decision columns
+and `revoked_at` may move), an append-only trigger on `obligation_events`, and `assignments.grant_id`
+with `assignments_grant_delivery_fk`. RLS on offers, grants, obligations and obligation events lets
+either party read; grants are insertable only by the grantee while the matching offer is `ACCEPTED`;
+obligations are immutable; and a cross-tenant audit insert is allowed only for a delivery with an
+offer or grant linking the caller's tenant to the owner. Suspending a tenant revokes every non-revoked
+grant where it is grantor or grantee and records `grants_revoked` in the `tenant.suspended` audit.
+
 ### 5.5 Obligations: append-only log, status replayed
 
 ```sql
@@ -640,7 +671,10 @@ makes that atomic.
 ```
 
 "Revoked" and "ended" are derived from `revoked_at`, `expires_at` and the delivery's terminal state
-(BR-13). There is no stored grant status to forget to update.
+(BR-13). There is no stored grant status to forget to update. While `REVOKED` (draining), the grant
+blocks new assignments but still permits the shared read; it becomes `ENDED` when the delivery
+reaches a terminal state or the grant passes `expires_at` (the backstop
+`max(window_end, acceptance time) + 7 days`).
 
 ### 6.4 Obligation
 
@@ -762,7 +796,8 @@ accepted offer returns the existing grant (200), and confirming an already settl
 Post-validation, the key is claimed and the stored response written in the same transaction as the
 effect; replay returns the same JSON value (the `jsonb` column may reorder object keys). User
 creation, user updates, suspension and fleet mutations are wired in M1/M2; delivery creation and
-assignment create/release are wired in M3; later milestones wire their domain mutations as they land.
+assignment create/release are wired in M3; offer create/accept/decline/withdraw and grant revoke are
+wired in M4; later milestones wire their domain mutations as they land.
 **One-time-secret exception:** routes whose response contains a
 one-time secret or session token — login, activation, platform login, platform onboarding and
 device-credential issuance — refuse a supplied key with `400 IDEMPOTENCY_NOT_SUPPORTED`, because
@@ -844,6 +879,14 @@ instruction). The 100-way concurrency test runs against real PostgreSQL and yiel
 and 99 × 409. The explain-back drills remain open (not passed): M2 ("Why is `assigned` derived from
 an open assignment rather than stored?") and M3 ("Why does a unique index beat `SELECT` then
 `INSERT`?").
+
+**Status 2026-12-28:** M4 (collaboration) is implemented on branch `feature/offers-and-grants`
+(not yet merged): migration `0005_collaboration.sql`, `internal/core/collab` (offers, grants,
+`/v1/shared/deliveries/{deliveryID}`), grant-aware assignment paths and suspension grant revocation.
+Integration tests cover offer lifecycle, accept and accept-vs-withdraw races, allow-list projection,
+revocation/expiry/terminal state, assignment and revoke races, suspension and non-superuser RLS.
+The M4 explain-back drill remains open (not passed): "Why is the grant projection a separate route?
+What does 'deny by default' mean here?"
 
 ---
 
