@@ -1,3 +1,6 @@
 # SQL migrations are checksummed and recorded in the database. Keep their bytes
 # stable across platforms so a Windows checkout cannot change the checksum.
 *.sql text eol=lf
+
+# Keep Go source LF so gofmt -l behaves the same on Windows and Linux checkouts.
+*.go text eol=lf

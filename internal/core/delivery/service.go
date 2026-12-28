@@ -759,11 +759,11 @@ func (s *Service) AssignVehicle(ctx context.Context, actor auth.Principal, deliv
 		if previousID != nil {
 			action = "delivery.reassigned"
 			before = map[string]any{
-				"status":                "ASSIGNED",
-				"assignment_id":         *previousID,
-				"assignment_tenant_id":  *previousTenantID,
-				"vehicle_id":            *previousVehicleID,
-				"released_at":           now,
+				"status":               "ASSIGNED",
+				"assignment_id":        *previousID,
+				"assignment_tenant_id": *previousTenantID,
+				"vehicle_id":           *previousVehicleID,
+				"released_at":          now,
 			}
 		} else if status == "ASSIGNED" {
 			before = map[string]any{"status": "ASSIGNED"}
@@ -944,10 +944,10 @@ type rowScanner interface {
 
 func scanDelivery(row rowScanner) (Delivery, error) {
 	var (
-		out                                                     Delivery
+		out                                                   Delivery
 		assignmentID, vehicleID, assignmentTenant, assignedBy *string
-		grantID                                                 *string
-		assignedAt                                              *time.Time
+		grantID                                               *string
+		assignedAt                                            *time.Time
 	)
 	if err := row.Scan(
 		&out.ID, &out.PickupAddress, &out.DropoffAddress, &out.WindowStart, &out.WindowEnd,
