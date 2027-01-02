@@ -92,8 +92,8 @@ type Grant struct {
 }
 
 // Obligation is the M4 view of the subcontract obligation created at
-// acceptance. Status is the latest raw event type (BORN); M5 adds the
-// derived status view and money flows.
+// acceptance. Status is the derived status from the M5 obligation view: the
+// raw initial event BORN maps to EXPECTED.
 type Obligation struct {
 	ID            string    `json:"id"`
 	Kind          string    `json:"kind"`
@@ -569,7 +569,7 @@ func (s *Service) AcceptOffer(ctx context.Context, actor auth.Principal, offerID
 			AmountMinor:   offer.PriceMinor,
 			Currency:      offer.Currency,
 			TermDays:      offer.TermDays,
-			Status:        "BORN",
+			Status:        "EXPECTED",
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO core.obligations
@@ -1077,18 +1077,17 @@ func loadAcceptedPair(ctx context.Context, tx pgx.Tx, tenantID string, offer Off
 	err = tx.QueryRow(ctx, `
 		SELECT id::text, kind, delivery_id::text, grant_id::text,
 		       payer_tenant_id::text, payee_tenant_id::text, amount_minor,
-		       currency::text, term_days, created_at
-		  FROM core.obligations
+		       currency, term_days, created_at, status
+		  FROM core.obligation_current
 		 WHERE grant_id = $1`, g.ID,
 	).Scan(&o.ID, &o.Kind, &o.DeliveryID, &grantID, &o.PayerTenantID,
-		&o.PayeeTenantID, &o.AmountMinor, &o.Currency, &o.TermDays, &o.CreatedAt)
+		&o.PayeeTenantID, &o.AmountMinor, &o.Currency, &o.TermDays, &o.CreatedAt, &o.Status)
 	if err != nil {
 		return Grant{}, Obligation{}, err
 	}
 	if grantID != nil {
 		o.GrantID = *grantID
 	}
-	o.Status = "BORN"
 	return g, o, nil
 }
 
