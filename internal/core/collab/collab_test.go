@@ -573,6 +573,7 @@ func TestOfferLifecycleIdempotencyAndAudit(t *testing.T) {
 
 	// Accept: one transaction creates grant + obligation + BORN event and
 	// writes the cross-tenant audit rows into A's timeline with B's actor id.
+	// The response reports the derived obligation status EXPECTED (raw BORN).
 	acceptRec := call(t, h, http.MethodPost, "/v1/offers/"+offerID+"/accept", w.betaDispatcher, nil,
 		map[string]string{"Idempotency-Key": "accept-1"})
 	accepted := mustStatus(t, acceptRec, http.StatusCreated)
@@ -608,7 +609,7 @@ func TestOfferLifecycleIdempotencyAndAudit(t *testing.T) {
 	if !gotGrantExpiry.Equal(wantGrantExpiry) {
 		t.Errorf("grant expires_at = %s, want %s", gotGrantExpiry, wantGrantExpiry)
 	}
-	if obligation["status"] != "BORN" || obligation["kind"] != "SUBCONTRACT" ||
+	if obligation["status"] != "EXPECTED" || obligation["kind"] != "SUBCONTRACT" ||
 		obligation["delivery_id"] != dID || obligation["grant_id"] != grant["id"] ||
 		obligation["payer_tenant_id"] != w.alpha.tenantID || obligation["payee_tenant_id"] != w.beta.tenantID ||
 		obligation["amount_minor"].(float64) != 1500000 || obligation["currency"] != "NGN" ||

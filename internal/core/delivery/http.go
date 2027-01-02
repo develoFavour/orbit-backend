@@ -17,6 +17,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("GET /v1/deliveries/{deliveryID}/timeline", authd(http.HandlerFunc(s.handleTimeline)))
 	mux.Handle("POST /v1/deliveries/{deliveryID}/assignments", authd(http.HandlerFunc(s.handleAssignVehicle)))
 	mux.Handle("DELETE /v1/deliveries/{deliveryID}/assignments/{assignmentID}", authd(http.HandlerFunc(s.handleReleaseAssignment)))
+	mux.Handle("POST /v1/deliveries/{deliveryID}/pod", authd(http.HandlerFunc(s.handleSubmitPod)))
 }
 
 func principal(r *http.Request) auth.Principal {
@@ -119,6 +120,33 @@ func (s *Service) handleAssignVehicle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.Write(w, http.StatusCreated, map[string]any{"assignment": assignment})
+}
+
+func (s *Service) handleSubmitPod(w http.ResponseWriter, r *http.Request) {
+	actor, ok := requireDispatcherRequest(w, r)
+	if !ok {
+		return
+	}
+	rec, err := idem.FromRequest(r, http.StatusOK)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	var in PodInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	result, err := s.SubmitPod(r.Context(), actor, r.PathValue("deliveryID"), in, rec)
+	if err != nil {
+		httpx.WriteErr(w, r, err)
+		return
+	}
+	if rec.Replayed() {
+		rec.WriteReplay(w)
+		return
+	}
+	httpx.Write(w, http.StatusOK, result)
 }
 
 func (s *Service) handleReleaseAssignment(w http.ResponseWriter, r *http.Request) {

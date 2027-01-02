@@ -22,6 +22,7 @@ import (
 	"github.com/develoFavour/orbit-backend/internal/core/delivery"
 	"github.com/develoFavour/orbit-backend/internal/core/fleet"
 	"github.com/develoFavour/orbit-backend/internal/core/identity"
+	"github.com/develoFavour/orbit-backend/internal/core/money"
 	"github.com/develoFavour/orbit-backend/internal/logging"
 	"github.com/develoFavour/orbit-backend/internal/mail"
 	"github.com/develoFavour/orbit-backend/internal/postgres"
@@ -106,11 +107,13 @@ func run() error {
 	fleetSvc := fleet.NewService(pool, authSvc)
 	deliverySvc := delivery.NewService(pool, authSvc)
 	collabSvc := collab.NewService(pool, authSvc)
+	moneySvc := money.NewService(pool, authSvc)
 	server := core.NewServer(logger, pool, core.BuildInfo{Version: version, Commit: commit},
 		core.WithIdentity(identitySvc),
 		core.WithFleet(fleetSvc),
 		core.WithDeliveries(deliverySvc),
-		core.WithCollab(collabSvc))
+		core.WithCollab(collabSvc),
+		core.WithMoney(moneySvc))
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           server.Handler(),

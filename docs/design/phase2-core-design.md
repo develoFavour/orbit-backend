@@ -316,12 +316,39 @@ path means a missing grant cannot silently fall through to the full record.
 | Method | Path | Who | Purpose | UC/FR |
 |---|---|---|---|---|
 | GET | `/v1/obligations?role=payer\|payee` | dispatcher | list with derived status | FR-37, FR-38 |
-| GET | `/v1/obligations/{obligationID}` | payer or payee | record + full event log | FR-37, NFR-10 |
-| POST | `/v1/obligations/{obligationID}/claims` | payer | full-amount claim with reference | UC-12, FR-33, D-31 |
-| POST | `/v1/obligations/{obligationID}/confirm` | payee only | mark `SETTLED` | UC-13, FR-34, BR-08 |
+| GET | `/v1/obligations/{obligationID}` | dispatcher (payer or payee) | record + full event log + claims | FR-37, NFR-10 |
+| POST | `/v1/obligations/{obligationID}/claims` | dispatcher (payer only) | full-amount claim with reference | UC-12, FR-33, D-31 |
+| POST | `/v1/obligations/{obligationID}/confirm` | dispatcher (payee only) | mark `SETTLED` | UC-13, FR-34, BR-08 |
 | POST | `/v1/disputes` | A or B | raise with class and reason | UC-14, FR-35 |
 | GET | `/v1/disputes/{disputeID}` | A or B | state + consents | FR-35 |
 | POST | `/v1/disputes/{disputeID}/consents` | A and B | one consent each; both agreeing resolves | UC-15, FR-36, D-08 |
+
+**M5 implementation notes (migration `0007_money.sql`, branch `feature/fulfilment-and-money`):**
+`POST /v1/deliveries/{deliveryID}/pod` is submitted by the assigned tenant (B under a grant, or A
+for A's own assignment) with `completed_at`. It refuses future timestamps, timestamps before the
+assignment, and work completed after the grant cutoff; D-11 accepts `completed_at <=
+coalesce(revoked_at, expires_at)`. In one transaction the delivery becomes `DELIVERED` with
+`pod_at` set once, the open assignment closes with `released_at`, and a subcontract obligation
+moves `EXPECTED` → `DUE` with a raw `DUE` event. The deliveries RLS policies keep a non-terminal
+delivery visible to a grantee through an open assignment even after grant expiry, allow the POD
+update and then hide the terminal delivery; `core.grantee_open_assignment` answers that visibility
+question without recursive RLS.
+- `core.obligation_current` is a `security_invoker` view: it reads the latest raw event, maps
+  `BORN` → `EXPECTED` and `CLAIMED` → `PAYMENT_CLAIMED`, exposes the other event types unchanged,
+  and derives `due_at` (`pod_at + term_days` for a subcontract, `cancelled_at` for a term-zero fee)
+  and `overdue` (`status = 'DUE'` and `now() > due_at`) at read time. A party-restricted security
+  definer helper supplies the delivery trigger timestamp without exposing the delivery itself.
+- `POST /v1/obligations/{obligationID}/claims` accepts only the payer, only the full obligation
+  amount, with a reference and currency matching NGN, from `DUE` or `RESOLVED_PAYABLE`. It inserts
+  an append-only `payment_claims` row and a raw `CLAIMED` event; the database repeats the payer and
+  full-amount rule in RLS and refuses updates/deletes by trigger. `POST .../confirm` accepts only
+  the payee and moves `PAYMENT_CLAIMED` → `SETTLED`; confirming an already `SETTLED` obligation is
+  idempotent (200) without writing another event or audit row. Both mutations take
+  `core.LockObligation` (a transaction advisory lock), because immutable obligations have no UPDATE
+  policy so `SELECT ... FOR UPDATE` would return no rows under RLS.
+- `GET /v1/obligations?role=payer|payee` and `GET /v1/obligations/{obligationID}` return the
+  derived record (plus the full raw event log and claims on detail) only to the obligation's
+  parties. Cancellation, cancellation fees, disputes and consents remain M6.
 
 ### 4.7 Operations
 
@@ -780,7 +807,7 @@ reaches a terminal state or the grant passes `expires_at` (the backstop
 ### 6.4 Obligation
 
 ```
-  EXPECTED ──POD──► DUE ──claim──► CLAIMED ──payee confirms──► SETTLED
+  EXPECTED ──POD──► DUE ──claim──► PAYMENT_CLAIMED ──payee confirms──► SETTLED
      │               │                │
      │               ├──dispute───────┴──► DISPUTED ──both consent──► RESOLVED_PAYABLE
      │               │                                                 └─► (claim flow continues)
@@ -788,6 +815,11 @@ reaches a terminal state or the grant passes `expires_at` (the backstop
      │               └──(read time) OVERDUE is DUE + due_at passed, not an event
      └──cancel delivery──► CANCELLED
 ```
+
+The raw event log keeps its own event names: `BORN`, `DUE`, `CLAIMED`, `SETTLED`, `DISPUTED`,
+`RESOLVED_PAYABLE`, `RESOLVED_WAIVED`, `CANCELLED`. The derived status view and API map `BORN` to
+`EXPECTED` and `CLAIMED` to `PAYMENT_CLAIMED`; every other event type is already the derived state
+name.
 
 A `CANCELLATION_FEE` is created with its **first event already `DUE`**, never `EXPECTED` (D-28): the
 trigger has already happened. `OVERDUE` never appears in the log because it is a fact about the clock,
@@ -856,6 +888,13 @@ POD is refused with `409 GRANT_REVOKED_BEFORE_COMPLETION` — the work was not a
 
 The rule needs one guard: `completed_at` cannot be in the future, and cannot precede the assignment.
 Otherwise a client could backdate its way into a debt.
+
+In `0007_money.sql` the same boundary is enforced twice: the service checks the cutoff and returns
+`409 GRANT_REVOKED_BEFORE_COMPLETION`, while the deliveries RLS update policy only allows a grantee
+to write `DELIVERED` when `pod_at <= coalesce(revoked_at, expires_at)`. Because a grant may already
+be expired when the POD arrives, the grantee keeps visibility of the delivery through its still-open
+assignment (`core.grantee_open_assignment`) until the POD transaction updates the delivery and then
+closes the assignment. The terminal delivery disappears from the grantee's view afterwards.
 
 ---
 
@@ -1019,6 +1058,19 @@ also restated that resend must not reveal whether an account exists because that
 attackers enumerate signups for phishing and spam. Real Brevo delivery was tested together the same
 day (delivered event recorded), followed by token consumption, workspace activation, login and
 idempotent profile completion.
+
+**Status 2027-01-02:** M5 (fulfilment and money) implemented on `feature/fulfilment-and-money`:
+migration `0007_money.sql` (`payment_claims` with append-only trigger and party RLS,
+cancellation-fee term-zero check, `core.obligation_current` security-invoker view mapping
+`BORN`/`CLAIMED` to `EXPECTED`/`PAYMENT_CLAIMED` and deriving `due_at`/`overdue` at read time,
+party-restricted `core.obligation_trigger_at`, `core.grantee_open_assignment`, D-11 delivery
+visibility/update policies and grantee assignment release), `POST /v1/deliveries/{deliveryID}/pod`
+in `internal/core/delivery`, and `internal/core/money` (list, detail, claims, confirm).
+Integration tests cover the fulfilment lifecycle, POD guards, revocation and expiry boundaries
+under a non-superuser role, derived overdue at read time, idempotency, audit rows, database second
+walls and concurrent claim serialization. **The M5 explain-back drill is pending (not passed):**
+"Why is obligation status replayed instead of stored? Why is a fee born `DUE`?" The M2 and M3
+gates also remain open.
 
 ---
 

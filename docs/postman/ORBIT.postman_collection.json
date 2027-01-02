@@ -2551,7 +2551,7 @@
                 }
               ]
             },
-            "description": "Accepting is one transaction: offer ACCEPTED, grant issued to tenant B, subcontract obligation created BORN. The default grant allow-list excludes declared_value_minor. Saves grantId and obligationId."
+            "description": "Accepting is one transaction: offer ACCEPTED, grant issued to tenant B, subcontract obligation created in EXPECTED (raw BORN event). The default grant allow-list excludes declared_value_minor. Saves grantId and obligationId."
           },
           "event": [
             {
@@ -2565,7 +2565,7 @@
                   "pm.test('grant is ACTIVE', () => pm.expect(data.grant.status).to.eql('ACTIVE'));",
                   "pm.test('grant parties are A and B', () => { pm.expect(data.grant.grantor_tenant_id).to.eql(pm.environment.get('tenantId')); pm.expect(data.grant.grantee_tenant_id).to.eql(pm.environment.get('tenantBId')); });",
                   "pm.test('declared value is denied by default', () => pm.expect(data.grant.allowed_fields).to.not.include('declared_value_minor'));",
-                  "pm.test('obligation is BORN subcontract', () => { pm.expect(data.obligation.status).to.eql('BORN'); pm.expect(data.obligation.kind).to.eql('SUBCONTRACT'); });",
+                  "pm.test('obligation is EXPECTED subcontract', () => { pm.expect(data.obligation.status).to.eql('EXPECTED'); pm.expect(data.obligation.kind).to.eql('SUBCONTRACT'); });",
                   "if (data.grant) { pm.environment.set('grantId', data.grant.id); }",
                   "if (data.obligation) { pm.environment.set('obligationId', data.obligation.id); }"
                 ]
@@ -3245,7 +3245,745 @@
       ]
     },
     {
-      "name": "10 - Sign out and suspension",
+      "name": "10 - Fulfilment and money",
+      "item": [
+        {
+          "name": "Create delivery for fulfilment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pickup_address\": \"5 Marina Road, Lagos Island, Lagos\",\n  \"dropoff_address\": \"18 Ahmadu Bello Way, Victoria Island, Lagos\",\n  \"window_start\": \"{{fulfilmentWindowStart}}\",\n  \"window_end\": \"{{fulfilmentWindowEnd}}\",\n  \"consignee_name\": \"Ngozi Eze\",\n  \"consignee_phone\": \"+2348098765432\",\n  \"declared_value_minor\": 1800000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "deliveries"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant A dispatcher creates a fresh delivery for the fulfilment walkthrough (folder 09 ends with a revoked grant, so POD needs a new active one). The pre-request script sets a window 24 h from now. Saves fulfilmentDeliveryId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const start = new Date(Date.now() + 24 * 60 * 60 * 1000);",
+                  "const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('fulfilmentWindowStart', start.toISOString());",
+                  "pm.environment.set('fulfilmentWindowEnd', end.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('delivery is OPEN', () => pm.expect(data.delivery.status).to.eql('OPEN'));",
+                  "pm.test('currency defaults to NGN', () => pm.expect(data.delivery.currency).to.eql('NGN'));",
+                  "if (data.delivery) { pm.environment.set('fulfilmentDeliveryId', data.delivery.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create fulfilment offer to tenant B",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_tenant_id\": \"{{tenantBId}}\",\n  \"price_minor\": 1500000,\n  \"term_days\": 7,\n  \"expires_at\": \"{{offerExpiresAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{fulfilmentDeliveryId}}/offers",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "deliveries", "{{fulfilmentDeliveryId}}", "offers"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant A offers the fresh delivery to tenant B at a fixed price with a 7-day payment term. Saves fulfilmentOfferId."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const expires = new Date(Date.now() + 2 * 60 * 60 * 1000);",
+                  "pm.environment.set('offerExpiresAt', expires.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const offer = pm.response.json().offer;",
+                  "pm.test('offer is OPEN', () => pm.expect(offer.status).to.eql('OPEN'));",
+                  "pm.test(\"price is fixed\", () => pm.expect(offer.price_minor).to.eql(1500000));",
+                  "pm.test(\"term is 7 days\", () => pm.expect(offer.term_days).to.eql(7));",
+                  "if (offer) { pm.environment.set('fulfilmentOfferId', offer.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B accepts fulfilment offer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/offers/{{fulfilmentOfferId}}/accept",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "offers", "{{fulfilmentOfferId}}", "accept"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Accepting creates the grant and subcontract obligation in EXPECTED (raw BORN event) in one transaction. Saves fulfilmentGrantId and fulfilmentObligationId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "pm.test('grant is ACTIVE', () => pm.expect(data.grant.status).to.eql('ACTIVE'));",
+                  "pm.test('obligation is EXPECTED', () => pm.expect(data.obligation.status).to.eql('EXPECTED'));",
+                  "pm.test('obligation is a subcontract in NGN', () => { pm.expect(data.obligation.kind).to.eql('SUBCONTRACT'); pm.expect(data.obligation.currency).to.eql('NGN'); pm.expect(data.obligation.amount_minor).to.eql(1500000); });",
+                  "if (data.grant) { pm.environment.set('fulfilmentGrantId', data.grant.id); }",
+                  "if (data.obligation) { pm.environment.set('fulfilmentObligationId', data.obligation.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B assigns vehicle under fulfilment grant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_id\": \"{{betaVehicleId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{fulfilmentDeliveryId}}/assignments",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "deliveries", "{{fulfilmentDeliveryId}}", "assignments"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant B assigns its own available vehicle under the active fulfilment grant. Saves fulfilmentAssignmentId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const a = pm.response.json().assignment;",
+                  "pm.test('assignment belongs to tenant B', () => pm.expect(a.tenant_id).to.eql(pm.environment.get('tenantBId')));",
+                  "pm.test('assignment cites the fulfilment grant', () => pm.expect(a.grant_id).to.eql(pm.environment.get('fulfilmentGrantId')));",
+                  "if (a) { pm.environment.set('fulfilmentAssignmentId', a.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B records proof of delivery (POD)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"completed_at\": \"{{fulfilmentCompletedAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{fulfilmentDeliveryId}}/pod",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "deliveries", "{{fulfilmentDeliveryId}}", "pod"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Tenant B records when the work finished. The delivery becomes DELIVERED, the assignment closes, and the obligation moves to DUE with due_at = pod_at + term_days and overdue computed at read time."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set('fulfilmentCompletedAt', new Date().toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "const d = data.delivery;",
+                  "const o = data.obligation;",
+                  "pm.test('delivery is DELIVERED with pod_at', () => { pm.expect(d.status).to.eql('DELIVERED'); pm.expect(d.pod_at).to.be.a('string'); pm.expect(d.current_assignment).to.eql(null); });",
+                  "pm.test('assignment is closed at processing time', () => { pm.expect(data.assignment.id).to.eql(pm.environment.get('fulfilmentAssignmentId')); pm.expect(data.assignment.released_at).to.be.a('string'); });",
+                  "pm.test('obligation is DUE', () => pm.expect(o.status).to.eql('DUE'));",
+                  "pm.test('obligation is the fulfilment subcontract', () => { pm.expect(o.id).to.eql(pm.environment.get('fulfilmentObligationId')); pm.expect(o.kind).to.eql('SUBCONTRACT'); pm.expect(o.amount_minor).to.eql(1500000); pm.expect(o.currency).to.eql('NGN'); });",
+                  "pm.test('due_at is derived from POD + term and not overdue', () => { pm.expect(o.due_at).to.be.a('string'); pm.expect(o.overdue).to.eql(false); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A lists obligations as payer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations?role=payer",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations"],
+              "query": [
+                {
+                  "key": "role",
+                  "value": "payer"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The payer lists its obligations with replayed status, derived due_at and derived overdue. Earlier obligations from folder 09 may also appear, so the test finds the fulfilment one by id."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().obligations;",
+                  "const o = items.find(x => x.id === pm.environment.get('fulfilmentObligationId'));",
+                  "pm.test('fulfilment obligation is listed', () => pm.expect(o).to.not.be.undefined);",
+                  "pm.test('status is DUE', () => pm.expect(o.status).to.eql('DUE'));",
+                  "pm.test('overdue is false', () => pm.expect(o.overdue).to.eql(false));",
+                  "pm.test('due_at is present', () => pm.expect(o.due_at).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B lists obligations as payee",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations?role=payee",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations"],
+              "query": [
+                {
+                  "key": "role",
+                  "value": "payee"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The payee lists obligations where it is to be paid, with the same derived fields."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().obligations;",
+                  "const o = items.find(x => x.id === pm.environment.get('fulfilmentObligationId'));",
+                  "pm.test('fulfilment obligation is listed', () => pm.expect(o).to.not.be.undefined);",
+                  "pm.test('status is DUE', () => pm.expect(o.status).to.eql('DUE'));",
+                  "pm.test('overdue is false', () => pm.expect(o.overdue).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A gets obligation detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "One obligation with the derived record, the full raw event log and the claim history. Both parties can read it; other tenants get 404."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('obligation is DUE', () => pm.expect(data.obligation.status).to.eql('DUE'));",
+                  "pm.test('raw events are BORN then DUE', () => pm.expect(data.events.map(e => e.event_type)).to.eql(['BORN', 'DUE']));",
+                  "pm.test('no claims yet', () => pm.expect(data.claims.length).to.eql(0));",
+                  "pm.test('due_at is derived from POD', () => pm.expect(data.obligation.due_at).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B tries to claim payment (forbidden)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount_minor\": 1500000,\n  \"currency\": \"NGN\",\n  \"reference\": \"POSTMAN-TRX-001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}/claims",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}", "claims"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Only the payer records a payment claim. The payee attempting it gets 403 FORBIDDEN and nothing is written."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('code is FORBIDDEN', () => pm.expect(pm.response.json().error.code).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A records payment claim",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount_minor\": 1500000,\n  \"currency\": \"NGN\",\n  \"reference\": \"POSTMAN-TRX-001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}/claims",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}", "claims"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The payer records a claim for the full obligation amount with a payment reference. The claim is evidence, not money movement. Saves fulfilmentClaimId; the obligation moves to PAYMENT_CLAIMED (raw CLAIMED event)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json();",
+                  "const c = data.claim;",
+                  "pm.test('claim records the full amount and reference', () => { pm.expect(c.obligation_id).to.eql(pm.environment.get('fulfilmentObligationId')); pm.expect(c.amount_minor).to.eql(1500000); pm.expect(c.currency).to.eql('NGN'); pm.expect(c.reference).to.eql('POSTMAN-TRX-001'); });",
+                  "pm.test('obligation is PAYMENT_CLAIMED', () => pm.expect(data.obligation.status).to.eql('PAYMENT_CLAIMED'));",
+                  "pm.test('overdue is false once claimed', () => pm.expect(data.obligation.overdue).to.eql(false));",
+                  "if (c) { pm.environment.set('fulfilmentClaimId', c.id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A tries to confirm settlement (forbidden)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}/confirm",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}", "confirm"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Only the payee may confirm receipt and mark the obligation SETTLED (BR-08). The payer gets 403 FORBIDDEN."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('code is FORBIDDEN', () => pm.expect(pm.response.json().error.code).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B confirms settlement",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}/confirm",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}", "confirm"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The payee confirms the payment claim. The obligation moves to SETTLED (raw SETTLED event)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const o = pm.response.json().obligation;",
+                  "pm.test('obligation is SETTLED', () => pm.expect(o.status).to.eql('SETTLED'));",
+                  "pm.test('overdue is false and due_at remains derived', () => { pm.expect(o.overdue).to.eql(false); pm.expect(o.due_at).to.be.a('string'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant B repeats confirm (idempotent)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}/confirm",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}", "confirm"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Confirming an already settled obligation is idempotent without an Idempotency-Key: 200 with the same SETTLED state and no new event or audit row."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const o = pm.response.json().obligation;",
+                  "pm.test('obligation stays SETTLED', () => pm.expect(o.status).to.eql('SETTLED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant A gets settled obligation detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/obligations/{{fulfilmentObligationId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "obligations", "{{fulfilmentObligationId}}"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The full record now shows the complete raw event log and one payment claim, with the derived status SETTLED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.test('obligation is SETTLED', () => pm.expect(data.obligation.status).to.eql('SETTLED'));",
+                  "pm.test('raw events are BORN, DUE, CLAIMED, SETTLED', () => pm.expect(data.events.map(e => e.event_type)).to.eql(['BORN', 'DUE', 'CLAIMED', 'SETTLED']));",
+                  "pm.test('one claim is recorded', () => pm.expect(data.claims.length).to.eql(1));",
+                  "pm.test('claim matches what was recorded', () => { const c = data.claims[0]; pm.expect(c.id).to.eql(pm.environment.get('fulfilmentClaimId')); pm.expect(c.reference).to.eql('POSTMAN-TRX-001'); pm.expect(c.amount_minor).to.eql(1500000); pm.expect(c.currency).to.eql('NGN'); });",
+                  "pm.test('overdue is false', () => pm.expect(data.obligation.overdue).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery timeline shows fulfilment and money",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v1/deliveries/{{fulfilmentDeliveryId}}/timeline",
+              "host": ["{{baseUrl}}"],
+              "path": ["path", "v1", "deliveries", "{{fulfilmentDeliveryId}}", "timeline"]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{memberToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The delivery's audit timeline records POD and the money transitions with the acting dispatchers preserved."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const actions = pm.response.json().events.map(e => e.action);",
+                  "for (const action of ['delivery.pod_recorded','obligation.due','obligation.claimed','obligation.settled']) {",
+                  "  pm.test(action + ' is recorded', () => pm.expect(actions).to.include(action));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "11 - Sign out and suspension",
       "item": [
         {
           "name": "Tenant logout",

@@ -83,13 +83,19 @@ The requests are ordered and use scripts to save ids and tokens into the environ
     - **Tenant B assigns own vehicle under grant** saves `grantAssignmentId`; **Tenant A sees grantee assignment** shows the tenant B row and grant; **Tenant A releases grantee assignment** returns the delivery to `OPEN`.
     - **Tenant A revokes grant** soft-drains it; **Tenant B still reads shared delivery while draining** succeeds with grant status `REVOKED`; **Revoked grant blocks new assignment (conflict)** returns `409 GRANT_REVOKED`; **Delivery timeline shows collaboration** lists the cross-tenant audit actions in tenant A's timeline.
     - **Create offer on second delivery**, **Tenant B declines offer**, **Create replacement offer after decline** and **Tenant A withdraws replacement offer** show the decline and withdrawal paths.
-12. **10 - Sign out and suspension** - logout revokes the tenant token; suspend revokes all tenant sessions, device credentials and grants where the tenant is grantor or grantee, and blocks login. Run suspension last.
+12. **10 - Fulfilment and money**
+    - **Create delivery for fulfilment**, **Create fulfilment offer to tenant B**, **Tenant B accepts fulfilment offer** and **Tenant B assigns vehicle under fulfilment grant** set up a fresh cross-tenant delivery with an active grant and assignment (folder 09 ends with a revoked grant, so POD needs a new one). The accept response shows the subcontract obligation in `EXPECTED` (the raw event log still records `BORN`).
+    - **Tenant B records proof of delivery (POD)** sends `completed_at`; the delivery becomes `DELIVERED` with `pod_at`, the assignment closes, and the obligation moves to `DUE` with `due_at = pod_at + term_days` and `overdue` computed at read time.
+    - **Tenant A lists obligations as payer** and **Tenant B lists obligations as payee** show the two sides of the same list with derived status, `due_at` and `overdue`; **Tenant A gets obligation detail** shows the raw events `BORN` and `DUE` and no claims yet.
+    - **Tenant B tries to claim payment (forbidden)** proves only the payer can claim (`403`). **Tenant A records payment claim** sends the full amount and a reference, saves `fulfilmentClaimId`, and moves the obligation to `PAYMENT_CLAIMED` (raw `CLAIMED`). **Tenant A tries to confirm settlement (forbidden)** proves only the payee can confirm (`403`).
+    - **Tenant B confirms settlement** moves the obligation to `SETTLED`; **Tenant B repeats confirm (idempotent)** returns the same `SETTLED` state without a new event. **Tenant A gets settled obligation detail** shows all four raw events and the single claim. **Delivery timeline shows fulfilment and money** lists `delivery.pod_recorded`, `obligation.due`, `obligation.claimed` and `obligation.settled` in tenant A's timeline.
+13. **11 - Sign out and suspension** - logout revokes the tenant token; suspend revokes all tenant sessions, device credentials and grants where the tenant is grantor or grantee, and blocks login. Run suspension last.
 
 You can also use the Collection Runner to run the whole collection in order. Each request has small tests that show pass/fail in the Postman response pane.
 
 ## Trying idempotency by hand
 
-Create vehicle, create driver, create user, update vehicle, update user, update the onboarding profile, suspend, create delivery, create/release an assignment, create/accept/decline/withdraw an offer, and revoke a grant accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide. Accepting an already accepted offer returns `200` with the same grant and obligation even without a key; the first acceptance returns `201`.
+Create vehicle, create driver, create user, update vehicle, update user, update the onboarding profile, suspend, create delivery, create/release an assignment, create/accept/decline/withdraw an offer, revoke a grant, submit a POD, record a payment claim, and confirm settlement accept an optional `Idempotency-Key` header. The collection sends a fresh `{{$guid}}` each time so ordinary runs do not collide. Accepting an already accepted offer returns `200` with the same grant and obligation even without a key; the first acceptance returns `201`. Confirming an already settled obligation also returns `200` with the same state even without a key.
 
 To see replay:
 
@@ -112,12 +118,13 @@ Then start the server again and repeat the flow.
 
 ## Current branch note
 
-All twelve folders (00-08, 10, plus 09 collaboration and 02b self-service onboarding) are on
-`main` as of 2026-12-28, merged by fast-forward at `3244484` (identity, users, platform admin,
-vehicles, device credentials, drivers, role checks, deliveries/assignments, sign-out/suspension,
-offers/grants/shared projection, and self-service onboarding). The public Render demo
-auto-deploys `main`; once this merge is pushed it will have all twelve folders. If you point
-Postman at the demo before that, change `baseUrl` and the platform credentials in the environment
-to the demo's values and expect folder 09 and 02b to be missing. The M2 fleet and M3 delivery
-explain-back drills are still open; M4 and M4b passed 2026-12-28, and merging did not mark the
-open drills passed.
+All thirteen folders (00-11, including 02b self-service onboarding, 09 collaboration and the new
+10 fulfilment and money) are present on `feature/fulfilment-and-money`. Folders 00-09 and 11 were
+merged to `main` by fast-forward at `3244484` on 2026-12-28 (identity, users, platform admin,
+vehicles, device credentials, drivers, role checks, deliveries/assignments, offers/grants/shared
+projection, self-service onboarding, and the former folder 10 sign-out/suspension, now 11). Folder
+10 adds POD, obligation list/detail, payment claims and payee confirmation. The public Render demo
+auto-deploys `main`; if you point Postman at the demo before folder 10 is merged, change `baseUrl`
+and the platform credentials in the environment to the demo's values and expect folder 10 to be
+missing. The M2 fleet, M3 delivery and M5 fulfilment/money explain-back drills are still open; M4
+and M4b passed 2026-12-28, and merging did not mark the open drills passed.

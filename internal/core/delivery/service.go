@@ -27,6 +27,7 @@ import (
 	"github.com/develoFavour/orbit-backend/internal/core/audit"
 	"github.com/develoFavour/orbit-backend/internal/core/auth"
 	"github.com/develoFavour/orbit-backend/internal/core/idem"
+	"github.com/develoFavour/orbit-backend/internal/core/money"
 	"github.com/develoFavour/orbit-backend/internal/core/store"
 	"github.com/develoFavour/orbit-backend/internal/httpx"
 	"github.com/develoFavour/orbit-backend/internal/reqctx"
@@ -88,6 +89,21 @@ type CreateDeliveryInput struct {
 // AssignVehicleInput is the body of POST /v1/deliveries/{deliveryID}/assignments.
 type AssignVehicleInput struct {
 	VehicleID string `json:"vehicle_id"`
+}
+
+// PodInput is the body of POST /v1/deliveries/{deliveryID}/pod. CompletedAt is
+// when the work actually finished, reported by the assigned tenant (D-11).
+type PodInput struct {
+	CompletedAt string `json:"completed_at"`
+}
+
+// PodResult is the response of recording proof of delivery: the delivered
+// delivery, the closed assignment and, for a subcontractor assignment, the
+// obligation that moved to DUE.
+type PodResult struct {
+	Delivery   Delivery          `json:"delivery"`
+	Assignment Assignment        `json:"assignment"`
+	Obligation *money.Obligation `json:"obligation,omitempty"`
 }
 
 // ListDeliveriesInput carries the raw query-string filters. The service parses
@@ -938,6 +954,289 @@ func (s *Service) ReleaseAssignment(ctx context.Context, actor auth.Principal, d
 	return out, nil
 }
 
+// SubmitPod records proof of delivery for the delivery's open assignment
+// (UC-11, FR-32, D-07, D-11). The assigned tenant's dispatcher reports when
+// the work finished. The delivery becomes DELIVERED with pod_at set once; the
+// open assignment closes; and the subcontract obligation attached to the
+// assignment's grant moves from EXPECTED to DUE. A POD completed before a
+// grant revocation still counts even when processed afterwards, while work
+// completed after the revocation or expiry is refused.
+func (s *Service) SubmitPod(ctx context.Context, actor auth.Principal, deliveryID string, in PodInput, rec *idem.Recorder) (PodResult, error) {
+	if err := requireDispatcher(actor); err != nil {
+		return PodResult{}, err
+	}
+	if !isUUID(deliveryID) {
+		return PodResult{}, httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+	}
+	completedAt, err := parseTimestamp(in.CompletedAt)
+	if err != nil {
+		return PodResult{}, httpx.E(http.StatusBadRequest, "INVALID_COMPLETED_AT",
+			"completed_at must be an RFC 3339 timestamp")
+	}
+	if completedAt.After(s.now()) {
+		return PodResult{}, httpx.E(http.StatusBadRequest, "COMPLETED_AT_IN_FUTURE",
+			"completed_at cannot be in the future")
+	}
+
+	var out PodResult
+	err = store.WithTenant(ctx, s.Pool, actor.TenantID, func(tx pgx.Tx) error {
+		if err := rec.Begin(ctx, tx, actor.TenantID); err != nil {
+			return err
+		}
+		if rec.Replayed() {
+			return nil
+		}
+		now := s.now()
+
+		// Mirror the deliveries RLS visibility rule in Go so the answer is
+		// the same whether the database role bypasses RLS or not. A grantee
+		// cannot see this delivery once it is terminal; only the owner or a
+		// grantee linked by an unexpired grant/open offer can proceed.
+		var visibleTenant, visibleStatus string
+		err := tx.QueryRow(ctx, `
+			SELECT tenant_id::text, status FROM core.deliveries WHERE id = $1`,
+			deliveryID).Scan(&visibleTenant, &visibleStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+		}
+		if err != nil {
+			return err
+		}
+		if visibleTenant != actor.TenantID {
+			visible, err := granteeCanSeeDelivery(ctx, tx, deliveryID, visibleTenant,
+				actor.TenantID, visibleStatus, now)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+			}
+		}
+
+		// Lock the delivery first, matching the lock order used by assign,
+		// release, accept and revoke. Under RLS a grantee can lock the row
+		// while draining after a revoke (0007 policy).
+		var d Delivery
+		var ownerTenant, status string
+		var podAt *time.Time
+		err = tx.QueryRow(ctx, `
+			SELECT tenant_id::text, pickup_address, dropoff_address, window_start, window_end,
+			       consignee_name, consignee_phone, declared_value_minor, currency::text,
+			       status, pod_at, completed_at, cancelled_at, created_at
+			  FROM core.deliveries
+			 WHERE id = $1
+			   FOR UPDATE`, deliveryID).Scan(
+			&ownerTenant, &d.PickupAddress, &d.DropoffAddress, &d.WindowStart, &d.WindowEnd,
+			&d.ConsigneeName, &d.ConsigneePhone, &d.DeclaredValueMinor, &d.Currency,
+			&status, &podAt, &d.CompletedAt, &d.CancelledAt, &d.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.E(http.StatusNotFound, "DELIVERY_NOT_FOUND", "delivery not found")
+		}
+		if err != nil {
+			return err
+		}
+		d.ID = deliveryID
+		d.Status = status
+		d.EffectiveStatus = status
+		d.PodAt = podAt
+
+		switch status {
+		case "ASSIGNED":
+		case "CANCELLED":
+			return httpx.E(http.StatusConflict, "DELIVERY_CANCELLED", "delivery is cancelled")
+		case "DELIVERED", "COMPLETED":
+			return httpx.E(http.StatusConflict, "DELIVERY_ALREADY_DELIVERED",
+				"delivery already has proof of delivery")
+		default:
+			return httpx.E(http.StatusConflict, "DELIVERY_NOT_ASSIGNED",
+				"delivery does not have an open assignment")
+		}
+
+		var a Assignment
+		var releasedAt *time.Time
+		err = tx.QueryRow(ctx, `
+			SELECT id::text, delivery_id::text, vehicle_id::text, tenant_id::text,
+			       grant_id::text, assigned_at, released_at, assigned_by::text
+			  FROM core.assignments
+			 WHERE delivery_id = $1 AND released_at IS NULL
+			   FOR UPDATE`, deliveryID).Scan(
+			&a.ID, &a.DeliveryID, &a.VehicleID, &a.TenantID,
+			&a.GrantID, &a.AssignedAt, &releasedAt, &a.AssignedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.E(http.StatusConflict, "DELIVERY_NOT_ASSIGNED",
+				"delivery does not have an open assignment")
+		}
+		if err != nil {
+			return err
+		}
+		if a.TenantID != actor.TenantID {
+			return httpx.E(http.StatusForbidden, "FORBIDDEN",
+				"only the assigned tenant can record proof of delivery")
+		}
+		if completedAt.Before(a.AssignedAt) {
+			return httpx.E(http.StatusBadRequest, "COMPLETED_AT_BEFORE_ASSIGNMENT",
+				"completed_at cannot precede the assignment")
+		}
+		if completedAt.Before(d.WindowStart.Add(-7 * 24 * time.Hour)) {
+			return httpx.E(http.StatusBadRequest, "COMPLETED_AT_TOO_EARLY",
+				"completed_at is too far before the delivery window")
+		}
+
+		if a.GrantID != nil {
+			var expiresAt time.Time
+			var revokedAt *time.Time
+			err = tx.QueryRow(ctx, `
+				SELECT expires_at, revoked_at
+				  FROM core.grants
+				 WHERE id = $1 AND delivery_id = $2 AND grantee_tenant_id = $3
+				   FOR UPDATE`, *a.GrantID, deliveryID, actor.TenantID).Scan(&expiresAt, &revokedAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpx.E(http.StatusConflict, "GRANT_NOT_ACTIVE",
+					"an active grant is required for this assignment")
+			}
+			if err != nil {
+				return err
+			}
+			cutoff := expiresAt
+			if revokedAt != nil {
+				cutoff = *revokedAt
+			}
+			if completedAt.After(cutoff) {
+				return httpx.E(http.StatusConflict, "GRANT_REVOKED_BEFORE_COMPLETION",
+					"work completed after the grant was revoked or expired")
+			}
+		} else if ownerTenant != actor.TenantID {
+			return httpx.E(http.StatusForbidden, "FORBIDDEN",
+				"only the delivery owner can record proof for its own assignment")
+		}
+
+		// Update the delivery while the open assignment still exists: the
+		// deliveries RLS policy lets a grantee finish a POD after expiry only
+		// while the assignment is open (D-11). The assignment closes next.
+		tag, err := tx.Exec(ctx, `
+			UPDATE core.deliveries SET status = 'DELIVERED', pod_at = $2
+			 WHERE id = $1 AND status = 'ASSIGNED' AND pod_at IS NULL`,
+			deliveryID, completedAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return httpx.E(http.StatusConflict, "DELIVERY_ALREADY_DELIVERED",
+				"delivery already has proof of delivery")
+		}
+		recordedPodAt := completedAt
+		d.PodAt = &recordedPodAt
+		d.Status = "DELIVERED"
+		d.EffectiveStatus = "DELIVERED"
+		d.CurrentAssignment = nil
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE core.assignments SET released_at = $3
+			 WHERE delivery_id = $1 AND id = $2 AND released_at IS NULL`,
+			deliveryID, a.ID, now); err != nil {
+			return err
+		}
+		a.ReleasedAt = &now
+
+		var obligation *money.Obligation
+		if a.GrantID != nil {
+			var obligationID string
+			err = tx.QueryRow(ctx, `
+				SELECT id::text FROM core.obligations
+				 WHERE grant_id = $1 AND delivery_id = $2`, *a.GrantID, deliveryID).Scan(&obligationID)
+			if err != nil {
+				return fmt.Errorf("load subcontract obligation for grant %s: %w", *a.GrantID, err)
+			}
+			if err := money.LockObligation(ctx, tx, obligationID); err != nil {
+				return err
+			}
+			current, err := money.LoadObligation(ctx, tx, obligationID)
+			if err != nil {
+				return err
+			}
+			if current.Status != "EXPECTED" {
+				return httpx.E(http.StatusConflict, "OBLIGATION_NOT_EXPECTED",
+					"obligation status "+current.Status+" cannot move to DUE")
+			}
+			payload := map[string]any{
+				"completed_at": completedAt,
+				"pod_at":       completedAt,
+			}
+			if err := money.AppendEvent(ctx, tx, obligationID, "DUE",
+				actor.TenantID, actor.UserID, now, payload); err != nil {
+				return err
+			}
+			updated, err := money.LoadObligation(ctx, tx, obligationID)
+			if err != nil {
+				return err
+			}
+			obligation = &updated
+		}
+
+		before := map[string]any{
+			"status":               "ASSIGNED",
+			"assignment_id":        a.ID,
+			"assignment_tenant_id": a.TenantID,
+			"vehicle_id":           a.VehicleID,
+		}
+		after := map[string]any{
+			"status":               "DELIVERED",
+			"pod_at":               completedAt,
+			"assignment_id":        a.ID,
+			"assignment_tenant_id": a.TenantID,
+			"vehicle_id":           a.VehicleID,
+			"released_at":          now,
+		}
+		if a.GrantID != nil {
+			before["grant_id"] = *a.GrantID
+			after["grant_id"] = *a.GrantID
+		}
+		if err := audit.Write(ctx, tx, audit.Event{
+			TenantID:      ownerTenant,
+			ActorType:     "user",
+			ActorID:       actor.UserID,
+			Action:        "delivery.pod_recorded",
+			SubjectType:   "delivery",
+			SubjectID:     deliveryID,
+			Before:        before,
+			After:         after,
+			CorrelationID: reqctx.RequestID(ctx),
+		}); err != nil {
+			return err
+		}
+		if obligation != nil {
+			if err := audit.Write(ctx, tx, audit.Event{
+				TenantID:    ownerTenant,
+				ActorType:   "user",
+				ActorID:     actor.UserID,
+				Action:      "obligation.due",
+				SubjectType: "delivery",
+				SubjectID:   deliveryID,
+				Before: map[string]any{
+					"obligation_id": obligation.ID,
+					"status":        "EXPECTED",
+				},
+				After: map[string]any{
+					"obligation_id": obligation.ID,
+					"status":        obligation.Status,
+					"pod_at":        completedAt,
+					"due_at":        obligation.DueAt,
+				},
+				CorrelationID: reqctx.RequestID(ctx),
+			}); err != nil {
+				return err
+			}
+		}
+
+		out = PodResult{Delivery: d, Assignment: a, Obligation: obligation}
+		return rec.Record(ctx, tx, actor.TenantID, out)
+	})
+	if err != nil {
+		return PodResult{}, err
+	}
+	return out, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -1053,29 +1352,36 @@ func isTerminalDeliveryStatus(status string) bool {
 
 // granteeCanSeeDelivery mirrors the deliveries_grantee_select RLS policy so
 // the API behaves the same on a superuser connection (local Compose) and on a
-// non-superuser connection (hosted). A grant lets B read while draining even
-// after revoke, until expiry or terminal delivery; an open unexpired offer
-// also makes the delivery visible so B can accept it.
+// non-superuser connection (hosted). An open assignment under a grant keeps
+// the delivery visible even after grant expiry so a POD completed before the
+// cutoff can still be recorded (D-11), and transiently while that POD updates
+// the row. Otherwise a grant lets B read while draining even after revoke
+// until expiry or terminal delivery, and an open unexpired offer makes it
+// visible so B can accept it.
 func granteeCanSeeDelivery(ctx context.Context, tx pgx.Tx, deliveryID, ownerTenantID, granteeTenantID, status string, now time.Time) (bool, error) {
-	if isTerminalDeliveryStatus(status) {
-		return false, nil
-	}
 	var visible bool
 	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-		    SELECT 1 FROM core.grants g
-		     WHERE g.delivery_id = $1
-		       AND g.grantor_tenant_id = $2
-		       AND g.grantee_tenant_id = $3
-		       AND g.expires_at > $4
-		) OR EXISTS (
-		    SELECT 1 FROM core.offers o
-		     WHERE o.delivery_id = $1
-		       AND o.from_tenant_id = $2
-		       AND o.to_tenant_id = $3
-		       AND o.status = 'OPEN'
-		       AND o.expires_at > $4
-		)`, deliveryID, ownerTenantID, granteeTenantID, now).Scan(&visible)
+		SELECT core.grantee_open_assignment($1)
+		    OR (
+		        $5 NOT IN ('CANCELLED', 'DELIVERED', 'COMPLETED')
+		        AND (
+		            EXISTS (
+		                SELECT 1 FROM core.grants g
+		                 WHERE g.delivery_id = $1
+		                   AND g.grantor_tenant_id = $2
+		                   AND g.grantee_tenant_id = $3
+		                   AND g.expires_at > $4
+		            )
+		            OR EXISTS (
+		                SELECT 1 FROM core.offers o
+		                 WHERE o.delivery_id = $1
+		                   AND o.from_tenant_id = $2
+		                   AND o.to_tenant_id = $3
+		                   AND o.status = 'OPEN'
+		                   AND o.expires_at > $4
+		            )
+		        )
+		    )`, deliveryID, ownerTenantID, granteeTenantID, now, status).Scan(&visible)
 	return visible, err
 }
 
